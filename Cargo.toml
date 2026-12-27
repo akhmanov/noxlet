@@ -1,0 +1,12 @@
+[package]
+name = "noxlet"
+version = "0.1.0-dev"
+edition = "2024"
+description = "Headless orchestration for autonomous AI agents"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"

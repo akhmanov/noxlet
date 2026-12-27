@@ -1,0 +1,16 @@
+schema: spec-driven
+context: |
+  Noxlet is a local, CLI-first orchestrator of temporary AI workers. Read PRODUCT.md,
+  ARCHITECTURE.md and TESTS.md for agreed direction and implementation boundaries.
+  Rust stable, one binary package, macOS and Linux first. No hosted dependencies for local operations.
+  OpenSpec tracks development of Noxlet; using Noxlet must not require OpenSpec.
+  Write repository artifacts in English. Separate target behavior from shipped behavior.
+rules:
+  proposal:
+    - State the user outcome, scope boundary and affected public contracts.
+  design:
+    - Identify authority, persistence, crash windows and how ambiguities are reconciled where relevant.
+  specs:
+    - Specify observable behavior including relevant refusal, interruption or replay cases.
+  tasks:
+    - Use outcome-oriented checkboxes. Keep verification results and remaining gaps in evidence.md.
