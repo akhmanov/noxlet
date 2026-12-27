@@ -19,6 +19,8 @@ enum Command {
     Init,
     /// Show the nearest project's local state.
     Status,
+    /// Inspect local engineering checks, reviews and delivery commits.
+    Report,
     /// List or add local goals.
     Goals {
         #[command(subcommand)]
@@ -81,7 +83,7 @@ enum Backlog {
     /// Queue a local analysis task.
     Add {
         title: String,
-        /// Pin a named analyst/reviewer workflow from noxlet.toml.
+        /// Pin a named analysis or development workflow from noxlet.toml.
         #[arg(long)]
         workflow: Option<String>,
     },
@@ -100,6 +102,36 @@ impl Cli {
             _ => Project::discover()?,
         };
         match &self.command {
+            Command::Report => {
+                let report = crate::engineering::report(&project)?;
+                if self.json {
+                    println!("{report}");
+                } else {
+                    for task in records(&report, "tasks") {
+                        println!(
+                            "{}  {}  {}",
+                            task["id"].as_str().unwrap(),
+                            task["state"].as_str().unwrap(),
+                            task["title"].as_str().unwrap()
+                        );
+                        for key in [
+                            "base", "worktree", "tree", "review", "feedback", "delivery", "branch",
+                            "commit", "error",
+                        ] {
+                            if let Some(value) = task[key].as_str() {
+                                println!("  {key}: {value}");
+                            }
+                        }
+                        for check in task["checks"].as_array().unwrap() {
+                            println!(
+                                "  {}: exit {}",
+                                check["command"].as_str().unwrap(),
+                                check["exit"]
+                            );
+                        }
+                    }
+                }
+            }
             Command::Goals { action } => {
                 let result = missions::goals(&project, action.as_ref())?;
                 if self.json {

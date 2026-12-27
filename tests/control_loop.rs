@@ -429,7 +429,7 @@ fn migration_reopens_the_queue_and_preserves_history() {
     p.json(&["backlog", "add", "prior"]);
     p.db()
         .execute_batch(
-            "DROP TABLE discussions; DROP TABLE workspaces; DROP TABLE cooldowns;
+            "DROP TABLE deliveries; DROP TABLE discussions; DROP TABLE workspaces; DROP TABLE cooldowns;
              ALTER TABLE tasks DROP COLUMN restricted;
              ALTER TABLE tasks DROP COLUMN mission; ALTER TABLE supervisor DROP COLUMN profile;
              ALTER TABLE lead_rounds DROP COLUMN mission; DROP TABLE missions; DROP TABLE goals;
@@ -1351,3 +1351,5 @@ fn throttled_discovery_retries_only_with_remaining_budget() {
     p.json(&["stop"]);
     assert_eq!(p.rounds(), 2);
 }
+
+mod engineering;

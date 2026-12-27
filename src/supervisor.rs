@@ -27,7 +27,7 @@ use crate::{
 const TICK: Duration = Duration::from_millis(75);
 const BACKGROUND: &str = "NOXLET_BACKGROUND_CHILD";
 
-fn occupied(project: &Project, owner: Option<i64>) -> Result<bool, Error> {
+pub fn occupied(project: &Project, owner: Option<i64>) -> Result<bool, Error> {
     let Some(owner) = owner else { return Ok(false) };
     let path = project.state.join("supervisor.lock");
     if !path.try_exists()? {
@@ -101,8 +101,10 @@ pub fn status(project: &Project) -> Result<Value, Error> {
     )?);
     let mut workers = vec![];
     if live {
-        let mut stmt =
-            tx.prepare("SELECT task,generation,pid,role FROM runs WHERE state='running'")?;
+        let mut stmt = tx.prepare(
+            "SELECT task,generation,pid,CASE WHEN state='checking' THEN 'check' ELSE role END
+                        FROM runs WHERE state IN ('running','checking')",
+        )?;
         workers = stmt
             .query_map([], |r| {
                 Ok(json!({
@@ -306,12 +308,12 @@ pub fn run(project: &Project) -> Result<(), Error> {
         )?;
     }
     while !stopping(&db, &closing)? {
-        let Some(claim) = jobs::claim(&mut db, &route.model, enabled)? else {
+        let Some(mut claim) = jobs::claim(&mut db, &route.model, enabled)? else {
             thread::sleep(TICK);
             continue;
         };
         let (dir, restricted) =
-            match execution::directory(&runtime, &mut db, project, &claim, &profile) {
+            match execution::directory(&runtime, &mut db, project, &mut claim, &profile) {
                 Ok(value) => value,
                 Err(error) => {
                     let code = if error.code == "workspace_conflict" {
@@ -348,6 +350,20 @@ pub fn run(project: &Project) -> Result<(), Error> {
         let (outcome, session) = runtime
             .block_on(handle)
             .unwrap_or((Outcome::Ambiguous, None));
+        let outcome = if let jobs::Work::Task(task) = &claim
+            && task.workflow.as_ref().is_some_and(|f| f.checks.is_some())
+        {
+            crate::engineering::verify(
+                &runtime,
+                &mut db,
+                task,
+                outcome,
+                session.as_deref(),
+                &closing,
+            )?
+        } else {
+            outcome
+        };
         jobs::finish(&mut db, &claim, outcome, session.as_deref())?;
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -357,7 +373,7 @@ pub fn run(project: &Project) -> Result<(), Error> {
     Ok(())
 }
 
-fn stopping(db: &Connection, closing: &AtomicBool) -> Result<bool, Error> {
+pub fn stopping(db: &Connection, closing: &AtomicBool) -> Result<bool, Error> {
     Ok(closing.load(Ordering::Acquire)
         || db.query_row("SELECT state='stopping' FROM supervisor", [], |r| r.get(0))?)
 }

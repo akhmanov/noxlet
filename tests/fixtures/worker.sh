@@ -23,6 +23,7 @@ elif [ "${7#Triage }" != "$7" ]; then
   grep -q 'deny' opencode.json
   payload='{"status":"delegate","task_id":"t1","role":"analyst","reason":"Ready"}'
   case "${7#*Input: }" in
+    *'"workflow":"development"'*) payload='{"status":"delegate","task_id":"t1","role":"developer","reason":"Build it"}' ;;
     *URGENT*) payload='{"status":"delegate","task_id":"t2","role":"reviewer","reason":"Higher impact"}' ;;
     *DEFER*) payload='{"status":"idle","reason":"Low impact"}' ;;
     *blue*) ;;
@@ -35,6 +36,34 @@ elif [ "${7#Triage }" != "$7" ]; then
     *SLOW*) sleep 1 ;;
     *LIMITED*) echo '{"type":"error","error":{"statusCode":429}}'; exit 1 ;;
   esac
+elif [ "${7#Role: developer}" != "$7" ]; then
+  test -f .git
+  case "$7" in *GUARDED*)
+    case "${OPENCODE_CONFIG_CONTENT:-}" in *'shell:*'*'external_directory:*'*'subagent:*'*) ;; *) exit 1 ;; esac ;;
+  esac
+  session=ses_$$
+  case "$7" in *REUSED*) session=ses_shared ;; esac
+  case "$7" in
+    *EMPTY*) ;;
+    *)
+      printf 'from slot import first_free\nassert first_free(540,600,30,[(540,547)]) == 547\nassert first_free(0,20,21,[]) is None\n' > test_slot.py
+      case "$7" in
+        *'Add boundary test'*) echo '# reviewed' >> slot.py; echo 'assert first_free(0,60,30,[(30,60)]) == 0' >> test_slot.py ;;
+        *'test_slot.py exited 1'*) printf 'def first_free(start,end,duration,busy):\n    for a,b in sorted(busy):\n        if start+duration <= min(a,end): return start\n        start=max(start,b)\n    return start if start+duration <= end else None\n' > slot.py ;;
+        *FAIL_ALWAYS*|*SLOTCHECK*) printf 'def first_free(*args): return 0\n' > slot.py ;;
+        *) printf 'def first_free(start,end,duration,busy):\n    return next((t for t in range(start,end-duration+1) if all(t+duration<=a or t>=b for a,b in busy)),None)\n' > slot.py ;;
+      esac
+      case "$7" in *BINARY*) printf '\000\001' > binary.dat ;; *OVERSIZE*) head -c 52000 /dev/zero | tr '\000' x > big.txt ;; esac
+      case "$7" in *FAIL_ALWAYS*) echo 'raise AssertionError' >> test_slot.py ;; esac ;;
+  esac
+elif [ "${7#Role: engineering reviewer}" != "$7" ]; then
+  grep -q 'deny' opencode.json
+  test ! -f .git
+  session=ses_$$
+  case "$7" in *REUSED*) session=ses_shared ;; *SLOW_REVIEW*) sleep 1 ;; esac
+  case "$7" in *'+def first_free'*'test_slot.py'*) ;; *) exit 1 ;; esac
+  payload='{"status":"approved","review":"Verified diff"}'
+  case "$7" in *'# reviewed'*) ;; *SLOTCHECK*) payload='{"status":"rework","feedback":"Add boundary test"}' ;; esac
 else
 case "$7" in
   *CHECK_CONTEXT*) case "$7" in *'Context check'*'verified result'*|*'verified result'*'Context check'*) ;; *) exit 1 ;; esac ;;

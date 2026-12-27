@@ -56,7 +56,19 @@ Use `noxlet events --follow --after 0 --json` in a second terminal to follow the
 
 With the same trusted route configured, use `NOXLET_LEAD=1 noxlet start` instead of `noxlet start` to let a lead prioritize existing tasks. It can select an analyst or reviewer, ask a human, or wait. Inspect the last round with `noxlet status --json` and the full history with `noxlet events --follow --after 0 --json`. Lead mode uses additional model calls and is [fixture-tested](docs/cli.md#lead-mode); the live walkthrough above used FIFO.
 
-To require independent acceptance in either mode, declare a [reviewed workflow](docs/cli.md#reviewed-workflows) and select it with `noxlet backlog add --workflow checked "Review migration safety"`. The analyst's draft becomes final evidence only after a separate reviewer session approves it. Stop any previous supervisor and run `noxlet init` to upgrade an existing project to schema 5.
+To require independent acceptance in either mode, declare a [reviewed workflow](docs/cli.md#reviewed-workflows) and select it with `noxlet backlog add --workflow checked "Review migration safety"`. The analyst's draft becomes final evidence only after a separate reviewer session approves it. Stop any previous supervisor and run `noxlet init` to upgrade an existing project to schema 6.
+
+## Develop in a local worktree
+
+For a trusted Git repository with a base commit, configure a [development workflow](docs/cli.md#engineering-workflows) and the worker route. Then queue an explicit implementation task:
+
+```sh
+noxlet backlog add --workflow development "Implement Slotcheck and add tests"
+NOXLET_PROFILE=engineering noxlet start
+noxlet report
+```
+
+The developer works in a detached checkout. Noxlet runs the pinned checks and sends the actual diff to a separate reviewer. Only the approved tree gets a local branch, such as `noxlet/t1`. Inspect the report and branch before integrating anything. The [Notes CLI example](examples/notes-cli/README.md) was built and corrected by live OpenCode workers in a separate test repository. Run `python3 -B -m unittest -v test_notes` from `examples/notes-cli` to test the exported result offline.
 
 ## Discover work from a goal
 

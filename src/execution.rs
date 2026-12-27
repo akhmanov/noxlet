@@ -11,7 +11,14 @@ use crate::{Error, events::append, jobs::Work, project::Project, worker};
 
 pub fn profile() -> Result<String, Error> {
     match env::var("NOXLET_PROFILE") {
-        Ok(name) if matches!(name.as_str(), "trusted" | "no-tools" | "worktree") => Ok(name),
+        Ok(name)
+            if matches!(
+                name.as_str(),
+                "trusted" | "no-tools" | "worktree" | "engineering"
+            ) =>
+        {
+            Ok(name)
+        }
         Err(env::VarError::NotPresent) => Ok("trusted".into()),
         _ => Err(Error::new(
             "execution_denied",
@@ -70,7 +77,7 @@ fn unsafe_checkout() -> Error {
     )
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
+pub async fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .env_clear()
@@ -83,21 +90,33 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "user.name=Noxlet",
+            "-c",
+            "user.email=noxlet@localhost",
+            "-c",
+            "commit.gpgSign=false",
         ])
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = timeout(Duration::from_secs(20), cmd.output())
-        .await
-        .map_err(|_| unsafe_checkout())?
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .spawn()
         .map_err(|_| unsafe_checkout())?;
-    if !out.status.success() {
+    let stdout = child.stdout.take().unwrap();
+    let (exit, out) = timeout(Duration::from_secs(20), async {
+        tokio::join!(child.wait(), worker::drain(stdout, 128 * 1024))
+    })
+    .await
+    .map_err(|_| unsafe_checkout())?;
+    if !exit.map_err(|_| unsafe_checkout())?.success() {
         return Err(unsafe_checkout());
     }
-    Ok(String::from_utf8(out.stdout)
+    Ok(String::from_utf8(out.ok_or_else(unsafe_checkout)?)
         .map_err(|_| unsafe_checkout())?
-        .trim_end()
+        .trim_end_matches('\n')
         .to_owned())
 }
 
@@ -106,6 +125,7 @@ fn checkout(
     db: &mut Connection,
     project: &Project,
     task: i64,
+    engineering: bool,
 ) -> Result<PathBuf, Error> {
     let root = &project.root;
     let dir = project.state.join("worktrees").join(format!("t{task}"));
@@ -154,12 +174,13 @@ fn checkout(
             root,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         ))?
-        || !rt
-            .block_on(git(
-                &dir,
-                &["status", "--porcelain", "--untracked-files=normal"],
-            ))?
-            .is_empty()
+        || (!engineering
+            && !rt
+                .block_on(git(
+                    &dir,
+                    &["status", "--porcelain", "--untracked-files=normal"],
+                ))?
+                .is_empty())
     {
         return Err(unsafe_checkout());
     }
@@ -170,9 +191,23 @@ pub fn directory(
     rt: &Runtime,
     db: &mut Connection,
     project: &Project,
-    work: &Work,
+    work: &mut Work,
     profile: &str,
 ) -> Result<(PathBuf, bool), Error> {
+    if let Work::Task(c) = work
+        && c.workflow.as_ref().is_some_and(|f| f.checks.is_some())
+    {
+        if profile != "engineering" || c.restricted || c.goal.is_some() {
+            return Err(Error::new("execution_denied", "Engineering not authorized"));
+        }
+        let dir = checkout(rt, db, project, c.task, true)?;
+        crate::engineering::prepare(rt, db, c, &dir)?;
+        if c.role == crate::lead::Role::Reviewer {
+            worker::prepare_lead(project)?;
+            return Ok((project.state.join("lead"), true));
+        }
+        return Ok((dir, false));
+    }
     let restricted = profile == "no-tools"
         || match work {
             Work::Lead(_) => true,
@@ -190,7 +225,7 @@ pub fn directory(
                 |r| r.get::<_, bool>(0),
             )?)
     {
-        return Ok((checkout(rt, db, project, c.task)?, false));
+        return Ok((checkout(rt, db, project, c.task, false)?, false));
     }
     Ok((project.root.clone(), false))
 }

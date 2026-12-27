@@ -94,6 +94,12 @@ pub fn missions(project: &Project, action: Option<&Mission>) -> Result<Value, Er
             budget,
         } => {
             let flow = Workflow::select(project, workflow, "")?;
+            if flow.checks.is_some() {
+                return Err(Error::new(
+                    "execution_denied",
+                    "Missions cannot authorize engineering work",
+                ));
+            }
             if tx.execute("INSERT INTO missions(goal,workflow,remaining) SELECT id,?2,?3 FROM goals WHERE 'g'||id=?1",params![goal,flow,budget])?!=1 {
                 return Err(Error::new("goal_not_found","Unknown goal"));
             }

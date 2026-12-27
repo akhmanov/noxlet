@@ -12,10 +12,19 @@ use crate::{
 struct Declaration {
     steps: [Role; 2],
     max_rework: u8,
+    checks: Option<Checks>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Checks {
+    pub commands: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Workflow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
     pub name: String,
     pub step: Role,
     pub max_rework: u8,
@@ -46,7 +55,7 @@ impl Workflow {
         let invalid = || {
             Error::new(
                 "invalid_workflow",
-                "Expected a named workflow with steps ['analyst','reviewer'] and max_rework 0 or 1",
+                "Expected analyst/reviewer (0–1 corrections) or developer/reviewer with mandatory checks (0–3 corrections)",
             )
         };
         let declaration: Declaration = project
@@ -61,14 +70,28 @@ impl Workflow {
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            || declaration.steps != [Role::Analyst, Role::Reviewer]
-            || declaration.max_rework > 1
+            || declaration.steps[1] != Role::Reviewer
+            || match (&declaration.checks, declaration.steps[0]) {
+                (None, Role::Analyst) => declaration.max_rework > 1,
+                (Some(checks), Role::Developer) => {
+                    declaration.max_rework > 3
+                        || !(1..=8).contains(&checks.commands.len())
+                        || checks.commands.iter().any(|cmd| {
+                            cmd.trim().is_empty()
+                                || cmd.len() > 1024
+                                || cmd.contains(char::is_control)
+                                || cmd.contains(['|', ';', '&', '>', '<', '`', '\'', '"'])
+                        })
+                }
+                _ => true,
+            }
         {
             return Err(invalid());
         }
         Ok(Self {
             name: name.into(),
-            step: Role::Analyst,
+            step: declaration.steps[0],
+            checks: declaration.checks,
             max_rework: declaration.max_rework,
             reworks: 0,
             started: false,
@@ -82,12 +105,28 @@ impl Workflow {
 
     pub fn refresh(&mut self, revision: &str) {
         if self.revision != revision {
-            self.step = Role::Analyst;
+            self.step = self.author_role();
             self.author = None;
             self.draft = None;
             self.feedback = None;
             self.review = None;
             self.revision = revision.to_owned();
+        }
+    }
+
+    fn author_role(&self) -> Role {
+        if self.checks.is_some() {
+            Role::Developer
+        } else {
+            Role::Analyst
+        }
+    }
+
+    pub fn attempts(&self) -> i64 {
+        if self.checks.is_some() {
+            4 + 2 * i64::from(self.max_rework)
+        } else {
+            4
         }
     }
 
@@ -113,15 +152,15 @@ impl Workflow {
         let generation = claim.generation;
         let transition = match (self.step, outcome) {
             (role, Outcome::Question { .. }) => {
-                let remaining = if role == Role::Analyst { 2 } else { 1 };
-                if generation + remaining > 4 {
+                let remaining = if role != Role::Reviewer { 2 } else { 1 };
+                if generation + remaining > self.attempts() {
                     Transition::Failed("attempt_limit")
                 } else {
                     Transition::Waiting
                 }
             }
-            (Role::Analyst, Outcome::Completed(value)) => {
-                if generation >= 4 {
+            (Role::Analyst | Role::Developer, Outcome::Completed(value)) => {
+                if generation >= self.attempts() {
                     return Ok(Transition::Failed("attempt_limit"));
                 }
                 self.draft = Some(value.clone());
@@ -146,16 +185,17 @@ impl Workflow {
                 )?;
                 Transition::Done(draft)
             }
-            (Role::Reviewer, Outcome::Rework(feedback)) => {
+            (Role::Reviewer, Outcome::Rework(feedback))
+            | (Role::Developer, Outcome::CheckFailed(feedback)) => {
                 self.feedback = Some(feedback.clone());
                 if self.reworks >= self.max_rework {
                     return Ok(Transition::Failed("rework_limit"));
                 }
-                if generation + 2 > 4 {
+                if generation + 2 > self.attempts() {
                     return Ok(Transition::Failed("attempt_limit"));
                 }
                 self.reworks += 1;
-                self.step = Role::Analyst;
+                self.step = self.author_role();
                 append(
                     tx,
                     "workflow.rework",

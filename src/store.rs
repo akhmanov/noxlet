@@ -23,7 +23,7 @@ fn connect(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
 fn version(conn: &Connection) -> Result<i64, Error> {
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
-        0..=5 => Ok(version),
+        0..=6 => Ok(version),
         _ => Err(Error::new(
             "unsupported_schema",
             format!("Unsupported database version {version}"),
@@ -65,13 +65,22 @@ pub fn initialize(project: &Project) -> Result<(), Error> {
     if version(&tx)? == 4 {
         tx.execute_batch(include_str!("schema_v5.sql"))?;
     }
+    if version(&tx)? == 5 {
+        tx.execute_batch(
+            "CREATE TABLE deliveries (
+            task INTEGER PRIMARY KEY REFERENCES tasks(id), tree TEXT NOT NULL,
+            checks TEXT NOT NULL CHECK(json_valid(checks)), state TEXT NOT NULL,
+            commit_id TEXT, branch TEXT);
+            PRAGMA user_version=6;",
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
 
 fn open(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = connect(project, flags)?;
-    if version(&conn)? != 5 {
+    if version(&conn)? != 6 {
         return Err(Error::new(
             "project_not_initialized",
             "Run `noxlet init` at the root to initialize or upgrade the database",

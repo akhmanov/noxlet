@@ -11,10 +11,11 @@ use crate::{
 
 pub enum Work {
     Lead(lead::Round),
-    Task(Claim),
+    Task(Box<Claim>),
 }
 
 pub struct Claim {
+    pub review_input: Option<serde_json::Value>,
     pub goal: Option<serde_json::Value>,
     pub restricted: bool,
     pub workflow: Option<Workflow>,
@@ -70,7 +71,9 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         .query_row(
             "SELECT t.id FROM tasks t JOIN decisions d ON d.id=(
         SELECT max(id) FROM decisions WHERE task=t.id AND NOT superseded)
-        WHERE t.state IN ('waiting','queued') AND t.title<>d.instruction ORDER BY t.id LIMIT 1",
+         WHERE t.state IN ('waiting','queued') AND t.title<>d.instruction
+           AND (json_extract(t.workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor))
+         ORDER BY t.id LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -78,7 +81,8 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
     let continuation: Option<i64> = tx
         .query_row(
             "SELECT id FROM tasks WHERE state='queued'
-        AND json_extract(workflow,'$.started')=1 ORDER BY id LIMIT 1",
+        AND json_extract(workflow,'$.started')=1
+        AND (json_extract(workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor)) ORDER BY id LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -103,7 +107,9 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
             "SELECT t.id,t.title,t.generation,d.revision,d.id,t.workflow,t.mission IS NOT NULL
          FROM tasks t LEFT JOIN decisions d ON d.id=(
             SELECT max(id) FROM decisions WHERE task=t.id AND NOT superseded)
-         WHERE (?1 IS NULL OR t.id=?1) AND ((t.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL))
+         WHERE (?1 IS NULL OR t.id=?1)
+            AND (json_extract(t.workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor))
+            AND ((t.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL))
             OR (t.state='waiting' AND d.instruction<>t.title))
          ORDER BY t.id LIMIT 1",
             [selected],
@@ -161,6 +167,12 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         return Ok(None);
     }
     let generation = previous + 1;
+    if role == Role::Developer && workflow.as_ref().is_none_or(|f| f.checks.is_none()) {
+        return Err(Error::new(
+            "execution_denied",
+            "Developer requires an engineering workflow",
+        ));
+    }
     if let Some(flow) = &mut workflow {
         flow.started = true;
     }
@@ -191,7 +203,8 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         json!({"task_id":format!("t{task}"),"generation":generation,"revision":revision,"role":role}),
     )?;
     tx.commit()?;
-    Ok(Some(Work::Task(Claim {
+    Ok(Some(Work::Task(Box::new(Claim {
+        review_input: None,
         goal,
         restricted,
         workflow,
@@ -200,7 +213,7 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         generation,
         title,
         answers,
-    })))
+    }))))
 }
 
 pub fn answers(
@@ -302,7 +315,11 @@ pub fn finish(
             )?;
             ("failed", None, Some("provider_exhausted"))
         }
-        _ if changed && generation + required > 4 => ("failed", None, Some("attempt_limit")),
+        _ if changed
+            && generation + required > claim.workflow.as_ref().map_or(4, Workflow::attempts) =>
+        {
+            ("failed", None, Some("attempt_limit"))
+        }
         _ if changed => ("waiting", None, None),
         (Outcome::Failed(reason), _) => ("failed", None, Some(*reason)),
         (_, Some(flow)) => match flow.advance(&tx, claim, &outcome, session)? {
@@ -320,7 +337,7 @@ pub fn finish(
     };
     if tx.execute(
         "UPDATE runs SET state=?3,session=?4 WHERE task=?1 AND generation=?2
-         AND state IN ('running','launching') AND revision=?5 AND role=?6",
+         AND state IN ('running','launching','checking') AND revision=?5 AND role=?6",
         params![
             task,
             generation,
@@ -342,6 +359,9 @@ pub fn finish(
         &format!("task.{state}"),
         json!({"task_id":format!("t{task}"),"generation":generation,"error":error}),
     )?;
+    if state == "done" && claim.workflow.as_ref().is_some_and(|f| f.checks.is_some()) {
+        crate::engineering::receipt(&tx, task)?;
+    }
     if state == "done" && claim.goal.is_some() {
         tx.execute("UPDATE missions SET ready=1 WHERE enabled AND remaining>0 AND id=(SELECT mission FROM tasks WHERE id=?1)",[task])?;
     }

@@ -18,7 +18,7 @@ The first local loop below is implemented. The worker protocol is tested with fi
 | `noxlet decisions subscribe [--after <seq>]` | Follow decision events until interrupted. |
 | `noxlet events --follow [--after <seq>]` | Follow all committed project events. |
 
-Stop the supervisor and run `init` at the project root to upgrade an earlier queue to schema 5. Read commands never initialize or upgrade a project. Titles and answers must be nonempty single lines without control characters. `backlog` includes completion evidence or a failure code. The task title is the protected instruction. A changed instruction requires fresh guidance; `decisions show` retains previous answers and identifies the requester. Only one terminal can resolve a pending decision. A competing or stale answer fails with `decision_conflict`.
+Stop the supervisor and run `init` at the project root to upgrade an earlier queue to schema 6. Read commands never initialize or upgrade a project. Titles and answers must be nonempty single lines without control characters. `backlog` includes completion evidence or a failure code. The task title is the protected instruction. A changed instruction requires fresh guidance; `decisions show` retains previous answers and identifies the requester. Only one terminal can resolve a pending decision. A competing or stale answer fails with `decision_conflict`.
 
 ### Worker route
 
@@ -68,11 +68,39 @@ noxlet backlog add --workflow checked "Check recovery after an interrupted migra
 noxlet backlog --json
 ```
 
-Names use ASCII letters, digits, underscores or hyphens. The two steps above are the only supported order. Both fields are required. Set `max_rework` to `0` to fail on the first correction request or `1` to allow one correction followed by fresh review. Invalid selections fail with `invalid_workflow`. The queue pins the selected definition; later TOML edits affect new tasks only. Omitting the flag keeps single-step execution.
+Names use ASCII letters, digits, underscores or hyphens. Analysis workflows require the two steps above in order. Both fields are required. Set `max_rework` to `0` to fail on the first correction request or `1` to allow one correction followed by fresh review. Invalid selections fail with `invalid_workflow`. The queue pins the selected definition; later TOML edits affect new tasks only. Omitting the flag keeps single-step execution.
 
 The lead can prioritize a reviewed task, but cannot skip the analyst. Once started, the runtime schedules each continuation before new triage. The reviewer receives the draft and applicable answers in a fresh session on the same route. A correction sends the draft and feedback back to an analyst. A question pauses the current step until answered. Review and rework use extra calls within the four-attempt task cap, including questions. If the remaining steps cannot fit, the task fails with `attempt_limit`; excess correction requests return `rework_limit`.
 
 Inspect `workflow.step`, `reworks`, `feedback`, `draft` and `review` in `backlog --json`. A draft is provisional. Only explicit approval publishes it as `evidence` with state `done`. Follow `workflow.review_requested`, `workflow.rework` and `workflow.approved` in the event stream. Review validates analysis, not permission to change files or ship. This path has been tested with fixture processes, not a live model.
+
+### Engineering workflows
+
+Use a trusted Git root with at least one commit (an empty initial commit is sufficient). Configure the [worker route](#worker-route) and declare the checks in `noxlet.toml`:
+
+```toml
+[workflows.development]
+steps = ["developer", "reviewer"]
+max_rework = 2
+
+[workflows.development.checks]
+commands = ["python3 -B -m unittest -v test_slotcheck"]
+```
+
+```sh
+noxlet backlog add --workflow development "Create slotcheck.py and test_slotcheck.py for a meeting finder"
+NOXLET_PROFILE=engineering NOXLET_LEAD=1 noxlet start
+noxlet worker list
+noxlet report --json
+# After delivery, use the actual branch shown by report:
+git show noxlet/t1
+```
+
+`NOXLET_LEAD=1` is optional. Only `NOXLET_PROFILE=engineering` admits developer tasks; otherwise they stay queued. Missions cannot select this workflow. The developer gets a detached worktree based on committed HEAD and an OpenCode policy denying shell, external directory access, subagents and web tools. Native file tools require a compatible worker configuration. The runtime executes the trusted check commands itself, including any project code they invoke. The profile is not a sandbox.
+
+Select 1–8 commands, each up to 1024 bytes. Arguments are whitespace-separated, with no shell expansion, quoting or pipelines. Use an executable script for complex checks. The check environment has a fixed system PATH, a local HOME and `CI=1`. Each command has a 120-second limit. Check commands should not change versioned files or create unignored artifacts. Failure feedback identifies the command and exit status; raw output is discarded. `max_rework` (0–3) is shared by failed checks and reviewer corrections. Each correction reruns checks. The total attempt limit for development is `4 + 2 * max_rework`, including questions.
+
+Review uses a fresh, tool-denied session with the change summary, check receipts and full Git diff, including new nonignored files. Empty, binary and oversized diffs (over 48 KiB) fail. Keep secrets out of the candidate. A changed tree invalidates acceptance. `report` lists engineering tasks, latest checks, feedback, review, base, retained worktree and delivery details. `committed` means a new local `noxlet/t<id>` branch was created at the approved tree. The original checkout stays on its current branch. A `pending` delivery can indicate a ref collision or a lost acknowledgement: inspect the recorded commit and ref before reconciliation. No push or merge is performed.
 
 ### Goals and missions
 
@@ -103,6 +131,7 @@ Set `NOXLET_PROFILE` on `start` or `run`. Unknown profiles fail closed.
 | `deny` | Reject startup before probing or launching the provider. Offline commands still work. |
 | `no-tools` | Use a separate working directory and an OpenCode tool-deny policy. A reported tool attempt fails the run. This restriction follows the task across restarts. |
 | `worktree` | For ordinary tasks, require a Git root and pin a detached checkout of the committed HEAD under the project state directory. Reuse requires the same clean, detached revision and repository. Conflicts fail with `workspace_conflict`. Checkouts are retained; human edits are never cleaned automatically. |
+| `engineering` | Authorize explicitly queued development workflows, their pinned check commands and local delivery branches. Other tasks keep their ordinary trusted or restricted behavior. |
 
 Lead, discovery and mission-created tasks always use the no-tools area. Permissions rely on a trusted OpenCode installation, configuration and host. Worktrees isolate checkout contents, not OS permissions. The bounded autonomy walkthrough uses fixture processes; the earlier live FIFO test does not qualify these new paths.
 
@@ -122,5 +151,5 @@ Sequence gaps are normal for a filtered stream. Without `--after`, follow from t
 ### Later surfaces
 
 - `decisions approve|reject|defer`, `chat`, `worker attach|message|stop|logs`: use adapter capabilities, explicitly acknowledge deferred delivery.
-- `history`, `report`, `usage`, `resources`: inspect why work was selected, effects and consumption; unknown values remain unknown.
+- `history`, `usage`, `resources`: inspect why work was selected, effects and consumption; unknown values remain unknown.
 - `projects`, `-p <project>`, `status --all`, `decisions subscribe --all`: qualify project-local IDs and cursors. No implicit cross-project writes.

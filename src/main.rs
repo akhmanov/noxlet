@@ -1,5 +1,6 @@
 mod cli;
 mod decisions;
+mod engineering;
 mod events;
 mod execution;
 mod jobs;
