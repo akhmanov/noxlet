@@ -12,7 +12,8 @@ run *args:
     cargo run --locked -- {{args}}
 
 test:
-    cargo test --locked --all-targets
+    # Each scenario starts several processes, including competing CLI clients.
+    RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --locked --all-targets
 
 lint:
     cargo fmt --all -- --check

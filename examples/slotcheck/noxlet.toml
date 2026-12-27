@@ -1,0 +1,3 @@
+[workflows.checked]
+steps = ["analyst", "reviewer"]
+max_rework = 1

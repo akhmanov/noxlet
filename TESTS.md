@@ -2,6 +2,8 @@
 
 Run `just check` for a final candidate. It checks formatting, Clippy, tests and strict OpenSpec validation. During development, run the shortest test that can disprove the changed guarantee. A clean bootstrap with no runtime tests is not evidence that the planned loop works.
 
+`just test` defaults to four parallel scenarios to limit simultaneous process launches. Set `RUST_TEST_THREADS` to override this. Each race test still starts its own competing clients.
+
 | Changed boundary | Verify with |
 | --- | --- |
 | Rule or transition | Table-driven Rust tests with explicit inputs, including refusal and limits. |
