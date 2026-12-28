@@ -634,7 +634,10 @@ impl Cli {
                             }
                         }
                     }
-                    for usage in report["usage"].as_array().unwrap() {
+                    for usage in records(&report, "requests")
+                        .iter()
+                        .chain(records(&report, "usage"))
+                    {
                         let number = |key: &str| {
                             if !usage[key].is_null() {
                                 usage[key].to_string()
@@ -647,14 +650,29 @@ impl Cli {
                                 )
                             }
                         };
+                        let label = if let Some(root) = usage["root"].as_str() {
+                            format!("Request {root}")
+                        } else {
+                            let effort = usage["effort"]
+                                .as_str()
+                                .map_or_else(String::new, |e| format!("#{e}"));
+                            format!(
+                                "{} ({} {}{effort})",
+                                usage["member"].as_str().unwrap(),
+                                usage["adapter"].as_str().unwrap(),
+                                usage["model"].as_str().unwrap()
+                            )
+                        };
                         println!(
-                            "{} ({})  {} runs, {} ms, tokens in/out: {}/{}, reported cost: {}",
-                            usage["member"].as_str().unwrap(),
-                            usage["model"].as_str().unwrap(),
+                            "{label}  {} runs, {} ms, steps: {}, tools: {}, tokens in/out: {}/{}, cache read/write: {}/{}, reported cost: {}",
                             usage["runs"],
                             number("elapsed_ms"),
+                            number("steps"),
+                            number("tool_calls"),
                             number("input_tokens"),
                             number("output_tokens"),
+                            number("cache_read_tokens"),
+                            number("cache_write_tokens"),
                             number("cost")
                         );
                     }

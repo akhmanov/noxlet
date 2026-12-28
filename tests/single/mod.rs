@@ -171,6 +171,9 @@ fn persistent_agent_reuses_only_its_own_session_across_tasks() {
         matches!(s["tasks"][2]["state"].as_str(), Some("failed" | "done"))
     });
     assert_eq!(b["tasks"][2]["error"], "session_conflict");
+    let report = p.json(&["report"]);
+    assert!(report["attempts"][2]["steps"].is_null());
+    assert_eq!(report["usage"][0]["measured_runs"]["input_tokens"], 2);
 }
 
 #[test]

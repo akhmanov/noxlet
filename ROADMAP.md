@@ -1,16 +1,30 @@
-# Delivery sequence
+# Roadmap to the first public version
 
-[Direct assignment](openspec/changes/route-tasks-to-team-members/tasks.md) and [member collaboration](openspec/changes/enable-member-collaboration/tasks.md) form the baseline for the [autonomous team trial](openspec/changes/dogfood-autonomous-team-development/tasks.md). The [change index](openspec/README.md) separates earlier iterations from the current scope. See the [current CLI](docs/cli.md) for the supported contract.
+**Goal for v0.1:** Give a local AI team an assignment, close the terminal and return later to a verifiable result or a specific question. The operator should be able to tell who did what, which decisions were made, what failed and how much work was measured. The same CLI should serve a solo specialist and a team, in software projects and outside them.
 
-| Milestone | Demonstration |
+**Where we are:** The [five-member trial](openspec/changes/dogfood-autonomous-team-development/evidence.md) delivered one verified CLI improvement without an operator answer. It used all 13 launches and one child timed out. That demonstrates feasibility. The next question is whether the team helps repeatedly with ordinary work. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md) for what exists.
+
+## Now: use Noxlet for the next five assignments
+
+Start with a real deliverable: ask the team to try the README walkthrough in a clean project and propose the smallest correction for the first reproducible obstacle. Independently follow the resulting instructions. A successful walkthrough needs no patch.
+
+| Assignment | How to judge the result |
 | --- | --- |
-| Local control loop | Two tasks, an offline answer and a restart without duplicated work. |
-| Team and tasks | Inspect a Markdown/YAML team and assign work without a leader call. Pin profiles and preserve recovery and resource limits. |
-| Portable configuration | Reuse existing Agent Skills and native definitions, with visible local overrides. |
-| Communication | Use the same CLI for external and internal callers, with scoped permissions, addressed messages and separate conversations. |
-| Delegation | Hand off a subtask, wait with one slot and resume after restart. Replace special goal and workflow protocols. |
-| Decisions | Compare independent and ask-first requests, then revisit a decision with its original context. |
-| Mixed team | Verify a second adapter without changing member identity or leaking session state. |
+| 1. Check first use | A new operator can initialize a project, inspect the team, queue and find a task using only the documented steps. |
+| 2. Resolve a real issue from use | Reproduce it first. Have a specialist fix it and another verify the result against the baseline. If no issue surfaced, use the next real maintenance task. |
+| 3. Resume work the next day | Answer a pending question while stopped, restart and verify the right assignment continues once. Recover the reason for the earlier decision from the CLI. |
+| 4. Produce a non-code deliverable | Give a writer and editor supplied facts and a brief. Verify the final text against the facts and constraints without Git, OpenSpec or engineering instructions. |
+| 5. Compare coordination with direct assignment | Give both paths the same review brief and acceptance criteria. Compare missed issues, operator effort, time and usage. Count both executions. |
+
+For each assignment record acceptance, unexpected operator interventions, elapsed time, launches, available usage and the first obstacle in the owning change's evidence. An explicitly requested approval is not an intervention; manually relaying a result or rescuing a stalled handoff is. Count rejected and interrupted work in the sample.
+
+**Checkpoint:** Aim for at least four of five accepted deliverables without unplanned operator intervention. Require no lost or duplicated work and no bypassed permissions in any case. If the checkpoint fails, fix the demonstrated cause and repeat the affected scenario before expanding scope.
+
+## Next: make the successful path repeatable
+
+Address data loss, unauthorized effects or duplicate execution immediately. For other friction, try improving instructions, skills or examples first. Open an implementation change when a problem recurs or prevents an important assignment. Include a failing example and a way to verify the improvement. Keep domain-specific processes in the project team.
+
+**Checkpoint:** A second operator can set up their own team, choose a model, complete a task, handle a question and explain the report using the published instructions alone. Verify a clean setup on macOS and Linux and record the adapter versions actually tested.
 
 ## First team trial
 
@@ -24,12 +38,10 @@ The [first collaboration trials](openspec/changes/enable-member-collaboration/ev
 
 ## Next backlog from the trial
 
-The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md) exposed failed attempts and partial usage. The [adapter trial](openspec/changes/measure-adapter-overhead/evidence.md) measured the direct baseline, optional context and one saved coordinator turn for a known dependency. Remaining questions:
+The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md) and [adapter trial](openspec/changes/measure-adapter-overhead/evidence.md) give us a baseline. Use the existing reports to decide when coordination earns its extra calls.
 
-1. **How much context was cached?** Evaluate separate step and cache counters in `report` with incomplete observations, keeping old queues readable. A drop in reported input alone can hide a large cache read.
-2. **Why was a response rejected?** Reproduce the explicit-skill payload failure with a local fixture before changing the protocol. Distinguish invalid JSON from an invalid field without retaining raw model output.
-3. **When does coordination help?** Compare narrow and broad review inputs on a realistic change with the same independent checks. Count operator interventions and missed issues alongside launch counts.
+**Deferred:** `direct`, more adapters, MCP, a TUI and built-in workflow features are outside the v0.1 plan. Revisit `direct` only if repeated real assignments show that tool-free calls dominate cost or latency and a comparison preserves quality. The [single API probe](openspec/changes/explain-worker-usage-and-failures/evidence.md) alone does not justify another adapter. Revisit other interfaces when a recurring task cannot reasonably be completed through the CLI.
 
 ## Before public release
 
-Choose a license, verify package ownership and document supported platforms and adapter versions. Verify installation in a clean environment before publishing commands.
+After both checkpoints, choose a license and distribution channel, verify package ownership, and test the documented installation and upgrade path in a clean environment. Include one minimal team and one collaborative example. Run `just check`, document known limits and review the release candidate with the operator before publication.

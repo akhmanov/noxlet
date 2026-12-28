@@ -312,6 +312,14 @@ fn exclusive_owner_pause_resume_and_bounded_stop() {
     let s = p.json(&["status"]);
     assert_eq!(s["supervisor"], "stopped");
     assert_eq!(s["tasks"]["interrupted"], 1);
+    let report = p.json(&["report"]);
+    let interrupted = report["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["state"] == "interrupted")
+        .unwrap();
+    assert!(interrupted["steps"].is_null() && interrupted["tool_calls"].is_null());
 }
 
 #[test]
@@ -505,8 +513,107 @@ fn worker_rejects_mixed_sessions_duplicate_results_and_unbounded_output() {
     p.until(&["task", "list"], |b| b["tasks"][3]["state"] == "done");
     let tasks = p.json(&["task", "list"]);
     assert_eq!(tasks["tasks"][0]["error"], "invalid_output");
-    assert_eq!(tasks["tasks"][1]["error"], "invalid_payload");
+    let report = p.json(&["report"]);
+    assert!(
+        report["attempts"][0]["steps"].is_null(),
+        "mixed-session usage is not attributable"
+    );
+    assert!(report["attempts"][2]["tool_calls"].is_null());
+    assert_eq!(tasks["tasks"][1]["error"], "payload_json");
     assert_eq!(tasks["tasks"][2]["error"], "output_limit");
+}
+
+#[test]
+fn payload_failure_codes_never_echo_content_or_create_effects() {
+    let p = Project::new();
+    let cases = [
+        ("NOT_JSON", "payload_json"),
+        ("UNKNOWN_STATUS", "payload_status"),
+        ("WRONG_TYPE", "payload_schema"),
+        ("NUMBER_RESULT", "payload_schema"),
+        ("MISSING", "payload_evidence"),
+        ("BAD_RECORD", "payload_decisions"),
+        ("BAD_QUESTION", "payload_question"),
+        ("NOT_JSON BAD_EXIT", "worker_exit"),
+    ];
+    for (title, _) in cases {
+        p.json(&["task", title]);
+    }
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["failed"] == cases.len());
+    let report = p.json(&["report"]);
+    assert_eq!(report["tasks"].as_array().unwrap().len(), cases.len());
+    for (i, (_, code)) in cases.iter().enumerate() {
+        assert_eq!(report["tasks"][i]["error"], *code);
+        assert_eq!(report["attempts"][i]["error"], *code);
+        assert!(report["tasks"][i]["result"].is_null());
+    }
+    assert_eq!(p.json(&["status"])["pending_decisions"], 0);
+    assert_eq!(
+        p.json(&["decision", "list"])["records"],
+        serde_json::json!([])
+    );
+    for value in [report, p.json(&["log"])] {
+        assert!(!value.to_string().contains("fixture-secret"));
+    }
+}
+
+#[test]
+fn report_counts_steps_tools_and_cache_per_launch_route_and_request() {
+    let p = Project::new();
+    p.json(&["task", "METERED"]);
+    p.json(&["task", "METERED_PARTIAL"]);
+    p.json(&["send", "--to", "sam,kim", "plain"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| {
+        s["tasks"]["done"] == 2 && s["deliveries"]["done"] == 2
+    });
+    p.json(&["stop"]);
+    let r = p.json(&["report"]);
+    assert!(!r.to_string().contains("fixture-secret"));
+    assert!(!p.json(&["log"]).to_string().contains("fixture-secret"));
+    let a = &r["attempts"][0];
+    assert_eq!(a["steps"], 2);
+    assert_eq!(a["tool_calls"], 1);
+    assert_eq!(a["input_tokens"], 18);
+    assert_eq!(a["output_tokens"], 5);
+    assert_eq!(a["cache_read_tokens"], 18);
+    assert_eq!(a["cache_write_tokens"], 0);
+    let sam = &r["usage"][1];
+    assert_eq!(sam["runs"], 3);
+    assert_eq!(sam["steps"], 5);
+    assert_eq!(sam["tool_calls"], 2);
+    assert!(sam["cache_read_tokens"].is_null());
+    assert_eq!(sam["known"]["cache_read_tokens"], 18);
+    assert_eq!(sam["measured_runs"]["cache_read_tokens"], 1);
+    assert_eq!(r["requests"][2]["root"], "x3");
+    assert_eq!(r["requests"][2]["runs"], 2);
+    assert_eq!(r["requests"][2]["tool_calls"], 0);
+    assert!(r["requests"][2]["cache_write_tokens"].is_null());
+    p.db().execute("UPDATE events SET data=json_remove(data,'$.steps','$.tool_calls','$.cache_read_tokens','$.cache_write_tokens') WHERE type='worker.measured'",[]).unwrap();
+    let old = p.json(&["report"]);
+    assert!(old["attempts"][0]["steps"].is_null());
+    assert_eq!(old["usage"][1]["measured_runs"]["tool_calls"], 0);
+    assert_eq!(old["requests"][0]["input_tokens"], 18);
+}
+
+#[test]
+fn aborted_measurement_cannot_publish_partial_usage_or_success() {
+    let p = Project::new();
+    p.db()
+        .execute_batch(
+            "CREATE TRIGGER reject_measurement BEFORE INSERT ON events
+        WHEN NEW.type='worker.measured' BEGIN SELECT RAISE(ABORT,'meter failure'); END;",
+        )
+        .unwrap();
+    p.json(&["task", "METERED"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["supervisor"] == "stopped");
+    let r = p.json(&["report"]);
+    assert_eq!(r["tasks"][0]["state"], "needs_reconciliation");
+    assert!(r["attempts"][0]["steps"].is_null());
+    assert!(r["attempts"][0]["input_tokens"].is_null());
+    assert_eq!(r["requests"][0]["runs"], 1);
 }
 
 #[test]

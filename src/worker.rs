@@ -411,8 +411,8 @@ fn throttle(event: &Value) -> Outcome {
     Outcome::Exhausted(delay)
 }
 
-fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<String>) {
-    let invalid = || (Outcome::Failed("invalid_output"), None);
+fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<String>, Usage) {
+    let invalid = || (Outcome::Failed("invalid_output"), None, Usage::default());
     let Ok(stream) = std::str::from_utf8(bytes) else {
         return invalid();
     };
@@ -420,6 +420,8 @@ fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<Stri
     let mut text = String::new();
     let mut active = false;
     let mut finished = false;
+    let mut usage = Usage::default();
+    let mut tools = 0;
     for line in stream.lines() {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return invalid();
@@ -427,9 +429,9 @@ fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<Stri
         let kind = event["type"].as_str().unwrap_or_default();
         if matches!(kind, "error" | "retry") {
             if exhausted(&event) {
-                return (throttle(&event), session);
+                return (throttle(&event), session, Usage::default());
             }
-            return (Outcome::Failed("provider_error"), session);
+            return (Outcome::Failed("provider_error"), session, Usage::default());
         }
         let Some(id) = event["sessionID"].as_str() else {
             return invalid();
@@ -455,11 +457,14 @@ fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<Stri
                 };
                 text.push_str(chunk);
             }
-            "tool_use" if restricted => return (Outcome::Failed("tool_denied"), session),
-            "tool_use" if active => (),
+            "tool_use" if restricted => {
+                return (Outcome::Failed("tool_denied"), session, Usage::default());
+            }
+            "tool_use" if active => tools += 1,
             "reasoning" if active => (),
             "step_finish" if active && part["type"] == "step-finish" => {
                 active = false;
+                usage.add_step(part);
                 match part["reason"].as_str() {
                     Some("stop") => finished = true,
                     Some("tool-calls") => text.clear(),
@@ -469,13 +474,18 @@ fn parse(bytes: &[u8], success: bool, restricted: bool) -> (Outcome, Option<Stri
             _ => return invalid(),
         }
     }
+    if finished {
+        usage.tools = Some(tools);
+    } else {
+        usage = Usage::default();
+    }
     if !success {
-        return (Outcome::Failed("worker_exit"), session);
+        return (Outcome::Failed("worker_exit"), session, usage);
     }
     if !finished {
         return invalid();
     }
-    (payload(&text), session)
+    (payload(&text), session, usage)
 }
 fn payload(text: &str) -> Outcome {
     match serde_json::from_str::<Payload>(text) {
@@ -485,7 +495,13 @@ fn payload(text: &str) -> Outcome {
         Ok(Payload::Completed {
             evidence,
             decisions,
-        }) if valid(&evidence) && decisions.len() <= 16 && decisions.iter().all(|r| r.valid()) => {
+        }) => {
+            if !valid(&evidence) {
+                return Outcome::Failed("payload_evidence");
+            }
+            if decisions.len() > 16 || !decisions.iter().all(|r| r.valid()) {
+                return Outcome::Failed("payload_decisions");
+            }
             Outcome::Completed(evidence, decisions)
         }
         Ok(Payload::NeedsInput {
@@ -503,8 +519,22 @@ fn payload(text: &str) -> Outcome {
                 recommendation,
             }
         }
+        Ok(Payload::NeedsInput { .. }) => Outcome::Failed("payload_question"),
         Ok(Payload::Failed {}) => Outcome::Failed("worker_failed"),
-        _ => Outcome::Failed("invalid_payload"),
+        // Classify only after strict decoding fails. Never echo parser messages,
+        // unknown field names, or untrusted values into the durable log.
+        Err(_) => match serde_json::from_str::<Value>(text) {
+            Err(_) => Outcome::Failed("payload_json"),
+            Ok(value)
+                if !matches!(
+                    value["status"].as_str(),
+                    Some("completed" | "needs_input" | "failed" | "ask" | "send" | "delegate")
+                ) =>
+            {
+                Outcome::Failed("payload_status")
+            }
+            Ok(_) => Outcome::Failed("payload_schema"),
+        },
     }
 }
 fn parse_claude(bytes: &[u8], success: bool) -> (Outcome, Option<String>, Usage) {
@@ -542,9 +572,12 @@ fn parse_claude(bytes: &[u8], success: bool) -> (Outcome, Option<String>, Usage)
         payload(text),
         Some(id.into()),
         Usage {
-            input: value["usage"]["input_tokens"].as_i64(),
-            output: value["usage"]["output_tokens"].as_i64(),
-            cost: value["total_cost_usd"].as_f64(),
+            input: counter(&value["usage"]["input_tokens"]),
+            output: counter(&value["usage"]["output_tokens"]),
+            cache_read: counter(&value["usage"]["cache_read_input_tokens"]),
+            cache_write: counter(&value["usage"]["cache_creation_input_tokens"]),
+            cost: value["total_cost_usd"].as_f64().filter(|n| *n >= 0.0),
+            ..Usage::default()
         },
     )
 }
@@ -622,8 +655,7 @@ pub async fn observe(
         })} => match result {
             Ok((bytes,exit))=>{
                 if claude {return parse_claude(&bytes,exit.success());}
-                let (outcome,session)=parse(&bytes,exit.success(),restricted);
-                return (outcome,session,Usage::read(&bytes));
+                return parse(&bytes,exit.success(),restricted);
             },
             Err(reason)=>reason,
         },
@@ -651,35 +683,33 @@ pub struct Usage {
     pub input: Option<i64>,
     pub output: Option<i64>,
     pub cost: Option<f64>,
+    pub steps: Option<i64>,
+    pub tools: Option<i64>,
+    pub cache_read: Option<i64>,
+    pub cache_write: Option<i64>,
+}
+
+fn counter(value: &Value) -> Option<i64> {
+    value.as_i64().filter(|n| *n >= 0)
 }
 
 impl Usage {
-    fn read(bytes: &[u8]) -> Self {
-        let mut usage = Self::default();
-        let mut first = true;
-        for line in bytes.split(|b| *b == b'\n') {
-            let Ok(event) = serde_json::from_slice::<Value>(line) else {
-                continue;
-            };
-            if event["type"] != "step_finish" {
-                continue;
-            }
-            let part = &event["part"];
-            let count = |key: &str, old: Option<i64>| {
-                let n = part["tokens"][key].as_i64().filter(|n| *n >= 0)?;
-                if first { Some(n) } else { old?.checked_add(n) }
-            };
-            usage.input = count("input", usage.input);
-            usage.output = count("output", usage.output);
-            usage.cost = part["cost"].as_f64().filter(|c| *c >= 0.0).and_then(|c| {
-                if first {
-                    Some(c)
-                } else {
-                    Some(usage.cost? + c)
-                }
-            });
-            first = false;
-        }
-        usage
+    fn add_step(&mut self, part: &Value) {
+        let first = self.steps.is_none();
+        self.steps = Some(self.steps.unwrap_or(0) + 1);
+        let count = |value: &Value, old: Option<i64>| {
+            let n = counter(value)?;
+            if first { Some(n) } else { old?.checked_add(n) }
+        };
+        let tokens = &part["tokens"];
+        self.input = count(&tokens["input"], self.input);
+        self.output = count(&tokens["output"], self.output);
+        self.cache_read = count(&tokens["cache"]["read"], self.cache_read);
+        self.cache_write = count(&tokens["cache"]["write"], self.cache_write);
+        self.cost = part["cost"]
+            .as_f64()
+            .filter(|c| *c >= 0.0)
+            .and_then(|c| if first { Some(c) } else { Some(self.cost? + c) })
+            .filter(|c| c.is_finite());
     }
 }

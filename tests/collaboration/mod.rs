@@ -53,6 +53,11 @@ fn report_keeps_child_failure_and_partial_usage_after_retry() {
     p.json(&["stop"]);
     let report = p.json(&["report"]);
     assert_eq!(report["attempts"].as_array().unwrap().len(), 4);
+    assert_eq!(report["requests"][0]["runs"], 4);
+    assert_eq!(report["requests"][0]["root"], "t1");
+    assert_eq!(report["requests"][0]["measured_runs"]["steps"], 3);
+    assert_eq!(report["requests"][0]["known"]["steps"], 3);
+    assert!(report["requests"][0]["steps"].is_null());
     assert_eq!(report["attention"].as_array().unwrap().len(), 1);
     assert_eq!(report["attention"][0]["generation"], 1);
     assert_eq!(report["attention"][0]["error"], "worker_exit");
@@ -70,6 +75,12 @@ fn report_keeps_child_failure_and_partial_usage_after_retry() {
         .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("Request t1")
+            && text.contains("steps: 3 known (3/4)")
+            && text.contains("cache read/write"),
+        "{text}"
+    );
     assert!(
         text.contains("t1: t2 #1 editor failed (worker_exit)") && text.contains("6 known (1/2)"),
         "{text}"

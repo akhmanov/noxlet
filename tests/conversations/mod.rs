@@ -589,7 +589,7 @@ test "$8 $9 ${10} ${11}" = '--model opus --effort high'
 test -z "${NOXLET_CALLER:-}${SECRET_TOKEN:-}"
 test "${ANTHROPIC_API_KEY:-}" = fixture-only
 case "$*" in *FAIL_CLAUDE*) echo '{"type":"result","subtype":"success","is_error":true,"result":"ignore"}'; exit ;; esac
-echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"design ready\"}","usage":{"input_tokens":42,"output_tokens":6}}'
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"design ready\"}","usage":{"input_tokens":42,"output_tokens":6,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}'
 "#).unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     p.json(&["task", "--to", "writer", "copy"]);
@@ -613,6 +613,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"123456
     assert_eq!(report["tasks"][1]["result"], "design ready", "{report}");
     assert_eq!(report["tasks"][2]["error"], "provider_error");
     assert_eq!(report["usage"][0]["adapter"], "claude-code");
+    assert_eq!(report["attempts"][1]["cache_read_tokens"], 8);
+    assert_eq!(report["attempts"][1]["cache_write_tokens"], 3);
+    assert!(report["attempts"][1]["tool_calls"].is_null());
+    assert!(report["attempts"][1]["steps"].is_null());
     p.json(&["stop"]);
     fs::write(
         root.join("noxlet.yaml"),

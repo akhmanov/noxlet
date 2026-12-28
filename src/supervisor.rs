@@ -458,7 +458,7 @@ fn execute(
         thread::sleep(TICK);
     }
     drop(channel);
-    let (mut outcome, session, usage) =
+    let (mut outcome, session, mut usage) =
         runtime
             .block_on(handle)
             .unwrap_or((Outcome::Ambiguous, None, worker::Usage::default()));
@@ -471,13 +471,24 @@ fn execute(
             )?)
     {
         outcome = Outcome::Failed("session_conflict");
+        usage = worker::Usage::default();
     }
-    db.execute(
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
         "INSERT INTO observations(task,generation,adapter,member,route,elapsed_ms,input_tokens,output_tokens,cost)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![claim.task,claim.generation,claim.assignment.agent.adapter,claim.assignment.name,
             model,started.elapsed().as_millis() as i64,usage.input,usage.output,usage.cost],
     )?;
+    append(
+        &tx,
+        "worker.measured",
+        json!({
+            "job":claim.task,"generation":claim.generation,"steps":usage.steps,"tool_calls":usage.tools,
+            "cache_read_tokens":usage.cache_read,"cache_write_tokens":usage.cache_write
+        }),
+    )?;
+    tx.commit()?;
     jobs::finish(
         &mut db,
         &project.team,

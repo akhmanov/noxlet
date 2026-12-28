@@ -99,6 +99,17 @@ case "$7" in
   *VERBOSE*) head -c 1100000 /dev/zero >&2 ;;
   *BROKEN*) echo 'not json'; exit 0 ;;
   *MISSING*) payload='{"status":"completed","evidence":""}' ;;
+  *WRONG_TYPE*) payload='{"status":"completed","evidence":37,"private":"fixture-secret"}' ;;
+  *NUMBER_RESULT*) payload='{"status":"completed","evidence":37}' ;;
+  *UNKNOWN_STATUS*) payload='{"status":"fixture-secret"}' ;;
+  *BAD_RECORD*) payload='{"status":"completed","evidence":"fixture-secret","decisions":[{"title":"A","reason":""}]}' ;;
+  *BAD_QUESTION*) payload='{"status":"needs_input","question":"","options":["fixture-secret"]}' ;;
+  *NOT_JSON*) payload='fixture-secret' ;;
+  *METERED*)
+    printf '{"type":"step_start","sessionID":"%s","part":{"type":"step-start"}}\n' "$session"
+    printf '{"type":"tool_use","sessionID":"%s","part":{"tool":"read","input":"fixture-secret"}}\n' "$session"
+    printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":12,"output":3,"cache":{"read":7,"write":0}},"cost":0}}\n' "$session"
+    ;;
 esac
 fi
 printf '{"type":"step_start","sessionID":"%s","part":{"type":"step-start"}}\n' "$session"
@@ -106,5 +117,10 @@ case "$7" in *FORBIDDEN*) echo '{"type":"tool_use","sessionID":"ses_test"}' ;; e
 case "$7" in *FORBIDDEN_LONG*) exec sleep 15 ;; esac
 escaped=$(printf '%s' "$payload" | sed 's/\\/\\\\/g;s/"/\\"/g')
 printf '{"type":"text","sessionID":"%s","part":{"type":"text","text":"%s"}}\n' "$session" "$escaped"
-printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"stop","tokens":{"input":6,"output":2},"cost":0.01}}\n' "$session"
+cache=''
+case "$7" in
+  *METERED_PARTIAL*) cache=',"cache":{"read":-1}' ;;
+  *METERED*) cache=',"cache":{"read":11,"write":0}' ;;
+esac
+printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"stop","tokens":{"input":6,"output":2%s},"cost":0.01}}\n' "$session" "$cache"
 case "$7" in *BAD_EXIT*) echo 'secret-value' >&2; exit 1 ;; esac

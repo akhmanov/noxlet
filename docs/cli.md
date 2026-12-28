@@ -154,7 +154,25 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
 - `tasks` shows current assignments and results. `attention` lists historical failed, interrupted and uncertain attempts, current unfinished descendants and refusals before claim. A null `generation` denotes current job state rather than a specific attempt. A later successful retry does not remove a prior failure.
 - `attempts` identifies `root`, `job` (`tN` or `xN`), `generation`, `member`, `adapter`, `route`, state and error. The array is ordered by job and generation, not elapsed time. `blocked` and `waiting` can be normal handoffs. Generation zero approval placeholders are excluded. `launch_acknowledged: false` is not proof that a process never started; check for `needs_reconciliation`.
 - `prompt_bytes` measures the UTF-8 prompt passed to the executable. `resumed` means a native session ID was supplied. Both are null when unavailable, including for earlier schema 16 launch events. These fields do not measure provider context, tool traffic, cached tokens or billing.
-- `usage` groups acknowledged launches by member, adapter and route. Each metric (`elapsed_ms`, `input_tokens`, `output_tokens`, `cost`) is null if incomplete. `known` gives the subtotal of available values and `measured_runs` gives the number contributing to each subtotal. `6 known (1/2)` means one of two launches reported six, not that both together used six. A reported zero counts as a measurement. `runs` counts worker launches, not individual provider requests.
+- `usage` groups acknowledged launches by member, adapter and route. `requests` groups the same launches by `root`, including descendants, consultation deliveries and retries. A group send shares one root delivery. Tasks connected only by `--after` remain separate requests. Do not add the two views together.
+- Each total (`elapsed_ms`, `prompt_bytes`, `input_tokens`, `output_tokens`, `cost`, `steps`, `tool_calls`, `cache_read_tokens`, `cache_write_tokens`) is null if incomplete. `known` gives the subtotal of available values and `measured_runs` gives the number contributing to each subtotal. `6 known (1/2)` means one of two launches reported six, not that both together used six. Zero is a measurement. Elapsed time sums worker durations, not wall time for parallel work.
+
+`runs` counts acknowledged worker launches. `steps` counts OpenCode `step_finish` events and `tool_calls` counts `tool_use` events in a complete stream. A tool event need not mean the tool succeeded. An interrupted or inconsistent stream has unknown counts. Claude Code print mode supplies aggregate usage, so event counts are unknown. Cache reads and writes are token counts, reported separately from input and output. A missing counter on any step makes that launch's corresponding metric unknown. Old schema 16 attempts remain readable with missing fields. Use `report --json` for per-attempt values.
+
+### Rejected worker responses
+
+For new runs the following codes replace `invalid_payload`. Existing history keeps the original code. Check `task show`, `thread show --json` or `report --json` for the affected attempt. The runtime never extracts a result from surrounding prose or automatically repeats a rejected operation.
+
+| Code | What to check |
+| --- | --- |
+| `payload_json` | Return exactly one JSON document, without Markdown fences, commentary or a second object. |
+| `payload_status` | Supply a supported `status`: `completed`, `failed`, `needs_input`, `ask`, `send` or `delegate`. |
+| `payload_schema` | Check required fields, types and extra fields. For example, `evidence` must be a string even when the answer is a number. |
+| `payload_evidence` | Supply a nonempty result up to 8,192 bytes without control characters other than newline. |
+| `payload_decisions` | Check the limit of 16 choices, their titles, reasons and alternatives. |
+| `payload_question` | Check the question, optional recommendation and up to 32 nonempty options. |
+
+`invalid_output` refers to the enclosing adapter protocol. A nonzero process exit cannot commit a result. Error codes exclude raw responses and parser diagnostics. Check any external effects before retrying.
 
 To compare handoffs, select the same `root` in `attempts` and count acknowledged launches by member. Compare prompt sizes for equivalent work. For a self-contained assignment, `task --to <member>` avoids the coordinator's initial and return calls. Choose delegation when the additional judgment is useful.
 

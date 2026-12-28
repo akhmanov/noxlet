@@ -32,7 +32,9 @@ When a history item duplicates the active delivery or the correlated answer, ret
 
 ## Attempt accounting
 
-`worker.started` commits the prompt byte count and whether a session was requested with launch acknowledgement. `report` joins events and observations by job and generation in one read transaction. The job state is current; the run state describes that generation. Failure history survives retries. A missing observation after launch is unknown, not zero. A missing launch acknowledgement does not authorize replay.
+`worker.started` commits the prompt byte count and whether a session was requested with launch acknowledgement. `worker.measured` commits optional step, tool and cache counts with the observation. Measurements do not certify a result: a crash before the fenced result commit still requires reconciliation. Validate the stream and session before attributing counters. Diagnose rejected terminal payloads with fixed codes, never parser text or unknown field names.
+
+`report` joins events and observations by job and generation in one read transaction. Summarize the same acknowledged launches by member route and by root request. The job state is current; the run state describes that generation. Failure history survives retries. A missing observation after launch is unknown, not zero. A missing launch acknowledgement does not authorize replay.
 
 ## Member delegation
 
