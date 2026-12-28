@@ -12,7 +12,7 @@ Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpe
 just run --help
 just run --version
 just check
-openspec status --change observe-team-run-costs
+openspec status --change measure-adapter-overhead
 ```
 
 `just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).

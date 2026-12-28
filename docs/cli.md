@@ -158,6 +158,27 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
 
 To compare handoffs, select the same `root` in `attempts` and count acknowledged launches by member. Compare prompt sizes for equivalent work. For a self-contained assignment, `task --to <member>` avoids the coordinator's initial and return calls. Choose delegation when the additional judgment is useful.
 
+### Choosing a low-overhead handoff
+
+Use the smallest assignment that still supplies the evidence the recipient needs:
+
+| Work | Starting point |
+| --- | --- |
+| A self-contained question or calculation | Direct `--to` assignment, `tools: none`, default per-task session. Include the facts once. |
+| Coordination or design from supplied material | Give the member only the necessary recipients and instructions. Delegate when the next step depends on the previous answer. |
+| Implementation or file-based analysis | Request `tools: project` only for members that need it. Name the files and acceptance cases. Offer relevant skill metadata and activate a specific skill when its full instructions are needed. |
+| Independent verification or review | Use a separate member and a per-task or fresh session. Supply the candidate, baseline and focused checks. Avoid passing an entire work transcript. |
+
+When the sequence is already known, a caller can submit a dependency instead of paying for a coordinator to delegate and resume:
+
+```sh
+noxlet task --to author "Draft two titles for the reading group."
+# Replace t1 with the first receipt's ID.
+noxlet task --to editor --after t1 "Choose the clearer title and explain why."
+```
+
+This takes two submissions. If the editor needs to decide who should be involved or what to do next, let the team coordinate. Use `persistent` for deliberate continuity across tasks, not as a guaranteed cost reduction. Provider cache reads can occur even on a new session. `report` exposes the adapter's input count; it does not add cache reads to that count. See [the controlled OpenCode comparison](../openspec/changes/measure-adapter-overhead/evidence.md) for measurements and limits.
+
 ## Preferences
 
 ```sh

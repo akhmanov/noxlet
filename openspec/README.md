@@ -6,7 +6,8 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
-| [observe-team-run-costs](changes/observe-team-run-costs/evidence.md) | Attempt history, partial usage and compact message handoffs. |
+| [measure-adapter-overhead](changes/measure-adapter-overhead/evidence.md) | Adapter controls, context selection and the cost of a known handoff. |
+| [observe-team-run-costs](changes/observe-team-run-costs/evidence.md) | Completed at `0c80ba0`: attempt history, partial usage and compact message handoffs. |
 | [dogfood-autonomous-team-development](changes/dogfood-autonomous-team-development/evidence.md) | Completed at `6753128`: five-member trial and readable discussion history. |
 | [enable-member-collaboration](changes/enable-member-collaboration/evidence.md) | Completed at `67d1735`: portable profiles, conversations, delegation, decisions and adapter qualification. |
 | [route-tasks-to-team-members](changes/route-tasks-to-team-members/evidence.md) | Completed at `67d1735`: member identity, deterministic routing and pinned assignments. |

@@ -24,10 +24,11 @@ The [first collaboration trials](openspec/changes/enable-member-collaboration/ev
 
 ## Next backlog from the trial
 
-The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md) exposed failed attempts and partial usage, measured a reduction in duplicate message bytes and gave the tester frozen binaries for both versions. Remaining questions:
+The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md) exposed failed attempts and partial usage. The [adapter trial](openspec/changes/measure-adapter-overhead/evidence.md) measured the direct baseline, optional context and one saved coordinator turn for a known dependency. Remaining questions:
 
-1. **Where does provider input grow?** Compare a narrow file selection against a full project review with identical acceptance criteria. Separate provider-reported tokens from prompt bytes before attributing cost to Noxlet.
-2. **When does coordination help?** Compare equivalent multi-member work with fewer coordinator turns, a restart between implementation and verification, and the same independent review. Count operator interventions and missed issues alongside launch counts.
+1. **How much context was cached?** Evaluate separate step and cache counters in `report` with incomplete observations, keeping old queues readable. A drop in reported input alone can hide a large cache read.
+2. **Why was a response rejected?** Reproduce the explicit-skill payload failure with a local fixture before changing the protocol. Distinguish invalid JSON from an invalid field without retaining raw model output.
+3. **When does coordination help?** Compare narrow and broad review inputs on a realistic change with the same independent checks. Count operator interventions and missed issues alongside launch counts.
 
 ## Before public release
 
