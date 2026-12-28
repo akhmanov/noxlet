@@ -12,6 +12,7 @@ mod skills;
 mod store;
 mod supervisor;
 mod team;
+mod ui;
 mod worker;
 
 use std::process::ExitCode;
@@ -33,11 +34,11 @@ impl Error {
         }
     }
 
-    fn report(&self, json: bool) {
+    fn report(&self, json: bool, verbose: bool) {
         if json {
             eprintln!("{}", serde_json::json!({"error": self}));
         } else {
-            eprintln!("error: {}", self.message);
+            ui::diagnostic(self, verbose);
         }
     }
 }
@@ -56,11 +57,11 @@ impl From<rusqlite::Error> for Error {
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().collect::<Vec<_>>();
-    let index = if args.get(1).is_some_and(|s| s == "--json") {
-        2
-    } else {
-        1
-    };
+    let index = 1 + args
+        .iter()
+        .skip(1)
+        .take_while(|s| *s == "--json" || *s == "--verbose")
+        .count();
     if let Some(first) = args.get(index).and_then(|s| s.to_str()) {
         if let Some(id) = first.strip_prefix('@').map(str::to_owned) {
             args.splice(index..=index, ["send".into(), "--to".into(), id.into()]);
@@ -98,14 +99,14 @@ fn main() -> ExitCode {
             if !json || !err.use_stderr() {
                 err.exit();
             }
-            Error::new("invalid_usage", err.to_string()).report(true);
+            Error::new("invalid_usage", err.to_string()).report(true, false);
             return ExitCode::from(2);
         }
     };
     match cli.run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            err.report(cli.json);
+            err.report(cli.json, cli.verbose);
             ExitCode::FAILURE
         }
     }

@@ -404,12 +404,14 @@ dependencies = [
  "clap",
  "nix",
  "rusqlite",
+ "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]

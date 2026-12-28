@@ -71,6 +71,16 @@ fn obsolete_contracts_are_rejected_without_resetting_data() {
         }
         assert_eq!(fs::read(&db).unwrap(), before);
     }
+    drop(conn);
+    fs::write(&db, []).unwrap();
+    for args in [
+        &["init", "--json"][..],
+        &["status", "--json"],
+        &["task", "First", "--json"],
+    ] {
+        assert_eq!(error(p, p, args)["error"]["code"], "unsupported_schema");
+        assert!(fs::read(&db).unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -188,21 +198,181 @@ fn status_discovers_nearest_project_and_never_initializes() {
     // The checkout itself is a Noxlet project. Use a read-only lookup above it.
     let missing = error(home, Path::new("/"), &["status", "--json"]);
     assert_eq!(missing["error"]["code"], "project_not_found");
+    let missing = error(home, Path::new("/"), &["task", "First", "--json"]);
+    assert_eq!(missing["error"]["code"], "project_not_found");
     assert!(!home.join("state").exists());
     let outer = json(home, home, &["init", "--json"]);
     let status = json(home, &child, &["status", "--json"]);
     assert_eq!(status["project_id"], outer["project_id"]);
     assert_eq!(status["supervisor"], "stopped");
     fs::copy(home.join("noxlet.yaml"), inner.join("noxlet.yaml")).unwrap();
-    error(home, &child, &["status", "--json"]);
+    let before = json(home, &child, &["status", "--json"]);
+    assert_ne!(before["project_id"], outer["project_id"]);
+    assert_eq!(before["supervisor"], "stopped");
+    assert_eq!(before["tasks"]["queued"], 0);
+    assert_eq!(
+        fs::read_dir(home.join("state/projects")).unwrap().count(),
+        1
+    );
     assert!(!inner.join(".noxlet").exists());
     let nested = json(home, &inner, &["init", "--json"]);
     assert_ne!(outer["project_id"], nested["project_id"]);
     let status = json(home, &child, &["status", "--json"]);
     assert_eq!(status["project_id"], nested["project_id"]);
     let other = sandbox();
-    error(other.path(), &child, &["status", "--json"]);
+    assert_eq!(json(other.path(), &child, &["status", "--json"]), before);
     assert!(!other.path().join("state").exists());
+}
+
+#[test]
+fn configured_readers_and_idle_control_do_not_create_state() {
+    let temp = sandbox();
+    let p = temp.path();
+    fs::write(
+        p.join("noxlet.yaml"),
+        "team: {writer: {instructions: Draft}}",
+    )
+    .unwrap();
+    for args in [
+        &["status", "--json"][..],
+        &["task", "list", "--json"],
+        &["log", "--json"],
+        &["decision", "--json"],
+        &["report", "--json"],
+        &["thread", "list", "--json"],
+        &["config", "--json"],
+        &["worker", "list", "--json"],
+    ] {
+        json(p, p, args);
+    }
+    for cmd in ["stop", "pause", "resume"] {
+        assert_eq!(
+            error(p, p, &[cmd, "--json"])["error"]["code"],
+            "not_running"
+        );
+    }
+    assert_eq!(
+        error(p, p, &["task", "retry", "t1", "--json"])["error"]["code"],
+        "retry_conflict"
+    );
+    assert!(!p.join("state").exists());
+    let project = json(p, p, &["init", "--json"]);
+    let db = p
+        .join("state/projects")
+        .join(project["project_id"].as_str().unwrap())
+        .join("state.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("DROP VIEW eligible_jobs").unwrap();
+    for args in [&["task", "First", "--json"][..], &["start", "--json"]] {
+        assert_eq!(error(p, p, args)["error"]["code"], "unsupported_schema");
+    }
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(conn);
+    fs::remove_file(&db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.pragma_update(None, "user_version", 16).unwrap();
+    drop(conn);
+    assert_eq!(
+        error(p, p, &["init", "--json"])["error"]["code"],
+        "unsupported_schema"
+    );
+}
+
+#[test]
+fn rejected_first_submissions_do_not_publish_a_queue() {
+    let temp = sandbox();
+    let p = temp.path();
+    fs::write(
+        p.join("noxlet.yaml"),
+        "team: {writer: {instructions: Draft}}",
+    )
+    .unwrap();
+    let id = json(p, p, &["status", "--json"]);
+    let state = p
+        .join("state/projects")
+        .join(id["project_id"].as_str().unwrap());
+    for (args, code) in [
+        (
+            &["task", "--after", "t99", "Test", "--json"][..],
+            "invalid_dependency",
+        ),
+        (&["@unknown", "Hi", "--json"], "unknown_member"),
+        (
+            &["decision", "answer", "d2", "yes", "--json"],
+            "decision_not_found",
+        ),
+        (
+            &["thread", "subscribe", "th1", "writer", "--json"],
+            "unknown_thread",
+        ),
+        (&["task", "unschedule", "t1", "--json"], "unknown_schedule"),
+        (
+            &["config", "set", "--model", "invalid", "--json"],
+            "invalid_route",
+        ),
+    ] {
+        assert_eq!(error(p, p, args)["error"]["code"], code);
+        assert!(!state.join("state.db").exists(), "{args:?}");
+    }
+    assert_eq!(json(p, p, &["@writer", "Hi", "--json"])["id"], "m1");
+    assert_eq!(json(p, p, &["log", "--json"])["events"][0]["sequence"], 1);
+}
+
+#[test]
+fn configured_first_writes_share_one_queue() {
+    for race_init in [false, true] {
+        let temp = sandbox();
+        let home = temp.path();
+        let config = "team: {author: {instructions: Edit}}\n";
+        fs::write(home.join("noxlet.yaml"), config).unwrap();
+        let start = std::sync::Barrier::new(10 + usize::from(race_init));
+        let tasks = std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..8)
+                .map(|i| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        json(home, home, &["task", &format!("First batch {i}"), "--json"])
+                    })
+                })
+                .collect();
+            let status = scope.spawn(|| {
+                start.wait();
+                json(home, home, &["status", "--json"])
+            });
+            let init = race_init.then(|| {
+                scope.spawn(|| {
+                    start.wait();
+                    json(home, home, &["init", "--json"])
+                })
+            });
+            start.wait();
+            let status = status.join().unwrap();
+            assert_eq!(status["supervisor"], "stopped");
+            assert!(status["tasks"]["queued"].as_u64().unwrap() <= 8);
+            if let Some(init) = init {
+                assert_eq!(init.join().unwrap()["project_id"], status["project_id"]);
+            }
+            tasks
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let backlog = json(home, home, &["task", "list", "--json"]);
+        let queued = backlog["tasks"].as_array().unwrap();
+        assert_eq!(queued.len(), tasks.len());
+        assert!(tasks.iter().all(|task| queued.contains(task)));
+        json(home, home, &["init", "--json"]);
+        assert_eq!(json(home, home, &["task", "list", "--json"]), backlog);
+        assert_eq!(
+            fs::read_to_string(home.join("noxlet.yaml")).unwrap(),
+            config
+        );
+    }
 }
 
 #[test]
@@ -212,12 +382,27 @@ fn invalid_configuration_is_preserved_and_does_not_create_state() {
     for marker in ["noxlet.toml", "noxlet.yaml"] {
         let config = home.join(marker);
         fs::write(&config, "[broken").unwrap();
-        let failure = error(home, home, &["init", "--json"]);
-        assert_eq!(failure["error"]["code"], "invalid_config");
+        for args in [
+            &["init", "--json"][..],
+            &["status", "--json"],
+            &["task", "First", "--json"],
+        ] {
+            assert_eq!(error(home, home, args)["error"]["code"], "invalid_config");
+        }
         assert_eq!(fs::read_to_string(&config).unwrap(), "[broken");
         fs::remove_file(config).unwrap();
         assert!(!home.join("state").exists());
     }
+    json(home, home, &["init", "--json"]);
+    fs::write(home.join("noxlet.yaml"), "[broken").unwrap();
+    assert_eq!(
+        json(home, home, &["status", "--json"])["supervisor"],
+        "stopped"
+    );
+    assert_eq!(
+        error(home, home, &["stop", "--json"])["error"]["code"],
+        "not_running"
+    );
 }
 
 #[test]

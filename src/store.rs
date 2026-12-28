@@ -1,43 +1,51 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::Duration};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{Error, assignment::Step, events::append, project::Project};
 
-fn connect(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
-    let db = project.state.join("state.db");
-    if !flags.contains(OpenFlags::SQLITE_OPEN_CREATE) && !db.try_exists()? {
-        return Err(Error::new(
-            "project_not_initialized",
-            "Run `noxlet init` in the project root first.",
-        ));
+const DATABASE: &str = "state.db";
+const SCHEMA: &str = include_str!("schema.sql");
+
+pub fn exists(project: &Project) -> Result<bool, Error> {
+    match project.state.join(DATABASE).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    let conn = Connection::open_with_flags(db, flags)?;
+}
+
+fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_secs(3))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
 }
 
-fn validate(conn: &Connection, initialize: bool) -> Result<(), Error> {
+fn validate(conn: &Connection) -> Result<(), Error> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version == 16 {
-        return Ok(());
-    }
-    if initialize
-        && version == 0
-        && !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
-            r.get::<_, bool>(0)
-        })?
+    if version == 16
+        && conn.query_row(
+            "SELECT count(*)=19 FROM sqlite_schema WHERE (type='table' AND name IN (
+            'supervisor','jobs','runs','events','decisions','threads','participants','posts',
+            'dependencies','schedules','records','discussions','preferences','cooldowns',
+            'routes','agent_sessions','observations'))
+            OR (type='view' AND name='eligible_jobs')
+            OR (type='index' AND name='pending_question')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
     {
-        conn.execute_batch(include_str!("schema.sql"))?;
         return Ok(());
     }
     Err(Error::new(
         "unsupported_schema",
         format!(
-            "Unsupported database version {version}. Keep this database and choose a fresh NOXLET_HOME for `noxlet init`."
+            "Unsupported or incomplete database (version {version}). Keep this database and choose a fresh NOXLET_HOME."
         ),
     ))
 }
@@ -53,26 +61,60 @@ pub fn stopped(project: &Project) -> Result<std::fs::File, Error> {
 }
 pub fn initialize(project: &Project) -> Result<(), Error> {
     let _lock = stopped(project)?;
-    let mut conn = connect(
-        project,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-    )?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    validate(&tx, true)?;
-    tx.commit()?;
-    Ok(())
+    ensure_queue(project)
 }
 fn open(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
-    let conn = connect(project, flags)?;
-    validate(&conn, false)?;
+    let conn = connect(&project.state.join(DATABASE), flags)?;
+    validate(&conn)?;
     Ok(conn)
 }
 pub fn reader(project: &Project) -> Result<Connection, Error> {
-    open(project, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    if exists(project)? {
+        return open(project, OpenFlags::SQLITE_OPEN_READ_ONLY);
+    }
+    let conn = connect(
+        Path::new(":memory:"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    conn.execute_batch(SCHEMA)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
 }
 
 pub fn writer(project: &Project) -> Result<Connection, Error> {
     open(project, OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
+pub fn ensure_queue(project: &Project) -> Result<(), Error> {
+    write(project, |_| Ok(()))
+}
+
+// Only database effects belong here. A competing first client may publish its
+// queue first; in that case discard our private copy and apply to the winner.
+pub fn write<T>(
+    project: &Project,
+    apply: impl Fn(&Transaction<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if !exists(project)? {
+        fs::create_dir_all(&project.state)?;
+        let staging = tempfile::NamedTempFile::new_in(&project.state)?.into_temp_path();
+        let mut conn = connect(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        let result = apply(&tx)?;
+        tx.commit()?;
+        drop(conn);
+        match staging.persist_noclobber(project.state.join(DATABASE)) {
+            Ok(()) => return Ok(result),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    let mut conn = writer(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = apply(&tx)?;
+    tx.commit()?;
+    Ok(result)
 }
 
 #[derive(Serialize)]
@@ -142,41 +184,40 @@ pub fn enqueue(
     if let Some(name) = skill {
         crate::skills::activate(project, &mut step, name)?;
     }
-    let mut db = writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let th = match thread {
-        Some(id) => crate::conversation::thread_id(&tx, id)?,
-        None => crate::conversation::create(&tx, title)?,
-    };
-    let id = insert_task(&tx, &project.team, title, &step, th)?;
-    for dep in options.after {
-        if tx.execute(
-            "INSERT OR IGNORE INTO dependencies SELECT ?1,id FROM jobs
+    write(project, |tx| {
+        let th = match thread {
+            Some(id) => crate::conversation::thread_id(tx, id)?,
+            None => crate::conversation::create(tx, title)?,
+        };
+        let id = insert_task(tx, &project.team, title, &step, th)?;
+        for dep in options.after {
+            if tx.execute(
+                "INSERT OR IGNORE INTO dependencies SELECT ?1,id FROM jobs
              WHERE 't'||id=?2 AND id<?1 AND delivery IS NULL",
-            params![id, dep],
-        )? != 1
-        {
-            return Err(Error::new(
-                "invalid_dependency",
-                format!("Expected a distinct earlier task: {dep}"),
-            ));
+                params![id, dep],
+            )? != 1
+            {
+                return Err(Error::new(
+                    "invalid_dependency",
+                    format!("Expected a distinct earlier task: {dep}"),
+                ));
+            }
         }
-    }
-    if options.approval {
-        tx.execute("UPDATE jobs SET approval=1 WHERE id=?1", [id])?;
-        tx.execute("INSERT INTO runs(task,generation,revision,route,state,member) VALUES(?1,0,?2,'','waiting',?3)",params![id,crate::decisions::revision(title),step.name])?;
-        crate::decisions::approval(&tx, id, 0, title)?;
-    }
-    if let Some(interval) = options.every {
-        tx.execute(
-            "INSERT INTO schedules VALUES(?1,?1,?2,unixepoch()+?2*60)",
-            params![id, interval],
-        )?;
-    }
-    let mut task = tx.query_row(&format!("{TASKS} AND j.id=?1"), [id], read_task)?;
-    task.blocked_by.extend(blockers(&tx, &task.id)?);
-    tx.commit()?;
-    Ok(task)
+        if options.approval {
+            tx.execute("UPDATE jobs SET approval=1 WHERE id=?1", [id])?;
+            tx.execute("INSERT INTO runs(task,generation,revision,route,state,member) VALUES(?1,0,?2,'','waiting',?3)",params![id,crate::decisions::revision(title),step.name])?;
+            crate::decisions::approval(tx, id, 0, title)?;
+        }
+        if let Some(interval) = options.every {
+            tx.execute(
+                "INSERT INTO schedules VALUES(?1,?1,?2,unixepoch()+?2*60)",
+                params![id, interval],
+            )?;
+        }
+        let mut task = tx.query_row(&format!("{TASKS} AND j.id=?1"), [id], read_task)?;
+        task.blocked_by.extend(blockers(tx, &task.id)?);
+        Ok(task)
+    })
 }
 fn insert_task(
     tx: &rusqlite::Transaction<'_>,
@@ -214,18 +255,17 @@ pub fn wake_due(tx: &rusqlite::Transaction<'_>, team: &crate::team::Team) -> Res
     Ok(())
 }
 pub fn unschedule(project: &Project, id: &str) -> Result<Value, Error> {
-    let mut db = writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.execute("DELETE FROM schedules WHERE 't'||original=?1", [id])? != 1 {
-        return Err(Error::new(
-            "unknown_schedule",
-            "Use the original scheduled task ID",
-        ));
-    }
-    let result = json!({"task_id":id,"scheduled":false});
-    append(&tx, "task.unscheduled", result.clone())?;
-    tx.commit()?;
-    Ok(result)
+    write(project, |tx| {
+        if tx.execute("DELETE FROM schedules WHERE 't'||original=?1", [id])? != 1 {
+            return Err(Error::new(
+                "unknown_schedule",
+                "Use the original scheduled task ID",
+            ));
+        }
+        let result = json!({"task_id":id,"scheduled":false});
+        append(tx, "task.unscheduled", result.clone())?;
+        Ok(result)
+    })
 }
 pub fn backlog(conn: &Connection) -> Result<Vec<Task>, Error> {
     let mut stmt = conn.prepare(&format!("{TASKS} ORDER BY j.id"))?;
@@ -411,6 +451,9 @@ pub fn recover(
     generation: Option<i64>,
     confirmed: bool,
 ) -> Result<Value, Error> {
+    if !exists(project)? {
+        return Err(Error::new("retry_conflict", "No work has been queued"));
+    }
     let _lock = stopped(project)?;
     let mut db = writer(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

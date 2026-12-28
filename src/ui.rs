@@ -1,0 +1,1187 @@
+//! Presentation for operators. Machine responses and member calls bypass it.
+use std::{
+    collections::HashMap,
+    env,
+    io::{self, IsTerminal},
+};
+
+use serde_json::Value;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::{Error, project::Project, store::Task};
+
+const BOLD: &str = "1";
+const MUTED: &str = "2";
+const ACCENT: &str = "36";
+const GOOD: &str = "32";
+const WARN: &str = "33";
+const BAD: &str = "31";
+const ACTIVE: &str = "34";
+
+pub struct Ui {
+    tty: bool,
+    color: bool,
+    width: usize,
+    verbose: bool,
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("—")
+}
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn who(name: &str) -> String {
+    if name == "operator" {
+        "You".into()
+    } else {
+        format!("@{name}")
+    }
+}
+fn people(ids: &Value) -> String {
+    rows(ids)
+        .iter()
+        .map(|id| who(text(id)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect()
+}
+
+fn state_style(state: &str) -> (&'static str, &'static str) {
+    match state {
+        "running" | "launching" => ("●", ACTIVE),
+        "done" | "resolved" | "ready" => ("✓", GOOD),
+        "waiting" | "pending" | "paused" => ("◷", WARN),
+        "blocked" => ("◇", WARN),
+        "failed" | "rejected" => ("✗", BAD),
+        "interrupted" | "needs_reconciliation" | "needs reconciliation" => ("!", BAD),
+        "stopped" | "stopping" => ("■", MUTED),
+        _ => ("○", MUTED),
+    }
+}
+
+impl Ui {
+    pub fn new(verbose: bool) -> Self {
+        Self::stream(io::stdout(), verbose)
+    }
+
+    fn stream(fd: impl IsTerminal + std::os::fd::AsFd, verbose: bool) -> Self {
+        let tty = fd.is_terminal() && env::var_os("TERM").is_none_or(|v| v != "dumb");
+        let width = rustix::termios::tcgetwinsize(fd)
+            .ok()
+            .map(|s| usize::from(s.ws_col))
+            .filter(|n| *n > 0)
+            .or_else(|| env::var("COLUMNS").ok()?.parse().ok())
+            .unwrap_or(80)
+            .clamp(16, 240);
+        Self {
+            tty,
+            color: tty && env::var_os("NO_COLOR").is_none(),
+            width,
+            verbose,
+        }
+    }
+
+    fn paint(&self, style: &str, s: &str) -> String {
+        if self.color && !style.is_empty() {
+            format!("\x1b[{style}m{s}\x1b[0m")
+        } else {
+            s.into()
+        }
+    }
+    fn formatted(&self, indent: usize, style: &str, s: &str) -> String {
+        let left = if self.tty { indent + 2 } else { indent };
+        let width = self.width.saturating_sub(left).max(1);
+        let mut lines = Vec::new();
+        let mut push = |line: &str| lines.push(format!("{:left$}{}", "", self.paint(style, line)));
+        for line in clean(s).split('\n') {
+            let mut rest = line;
+            while self.tty && !rest.is_empty() {
+                let mut used = 0;
+                let mut space = None;
+                let mut cut = rest.len();
+                for (i, c) in rest.char_indices() {
+                    used += c.width().unwrap_or(0);
+                    if c == ' ' && i > 0 {
+                        space = Some(i);
+                    }
+                    if used > width {
+                        cut = i;
+                        break;
+                    }
+                }
+                if cut == rest.len() {
+                    break;
+                }
+                let split = space.unwrap_or(cut);
+                if split == 0 {
+                    break;
+                }
+                push(&rest[..split]);
+                rest = rest[split..].strip_prefix(' ').unwrap_or(&rest[split..]);
+            }
+            push(rest);
+        }
+        lines.join("\n")
+    }
+    fn line(&self, indent: usize, style: &str, s: &str) {
+        println!("{}", self.formatted(indent, style, s));
+    }
+    fn heading(&self, s: &str) {
+        if self.tty {
+            println!();
+        }
+        self.line(0, BOLD, s);
+        if self.tty {
+            println!();
+        }
+    }
+    fn field(&self, key: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        if !self.tty {
+            self.line(0, "", &format!("{key}: {value}"));
+            return;
+        }
+        if value.contains('\n') || value.width() + 19 > self.width || key.width() > 14 {
+            self.line(0, MUTED, key);
+            self.line(2, "", value);
+        } else {
+            println!(
+                "  {}  {}",
+                self.paint(MUTED, &format!("{:<14}", clean(key))),
+                clean(value)
+            );
+        }
+    }
+    fn hint(&self, s: &str) {
+        self.line(0, MUTED, s);
+    }
+    fn badge(&self, state: &str) -> String {
+        if self.tty {
+            format!("{} {}", state_style(state).0, state.replace('_', " "))
+        } else {
+            state.into()
+        }
+    }
+    pub fn receipt(&self, s: &str) {
+        if self.tty {
+            self.line(0, GOOD, &format!("✓ {s}"));
+        } else {
+            self.line(0, "", s);
+        }
+    }
+    pub fn initialized(&self, project: &Project) {
+        self.receipt(&format!("Project ready · {}", project.root.display()));
+        if self.verbose {
+            self.field("Project ID", &project.id);
+        }
+        self.hint("Edit noxlet.yaml, then run noxlet team to inspect the team.");
+    }
+
+    // Measure plain cells before applying ANSI. If a column would obscure a
+    // model ID or result, show complete labeled fields instead of clipping it.
+    fn table<const N: usize>(&self, headers: [&str; N], data: Vec<[String; N]>) {
+        if data.is_empty() {
+            return;
+        }
+        let mut widths = headers.map(UnicodeWidthStr::width);
+        for row in &data {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.width());
+            }
+        }
+        let total = widths.iter().sum::<usize>() + 2 * (N - 1);
+        let stacked = self.tty && total + 2 > self.width;
+        let indent = if self.tty { "  " } else { "" };
+        if !stacked {
+            let mut line = String::new();
+            for (i, h) in headers.iter().enumerate() {
+                line.push_str(h);
+                if i + 1 < N {
+                    line.push_str(&" ".repeat(widths[i] + 2 - h.width()));
+                }
+            }
+            println!("{indent}{}", self.paint(MUTED, &line));
+            if self.tty {
+                println!("{indent}{}", self.paint(MUTED, &"─".repeat(total)));
+            }
+        }
+        for (index, row) in data.iter().enumerate() {
+            if stacked && index > 0 {
+                println!();
+            }
+            let mut line = String::new();
+            for (i, cell) in row.iter().enumerate() {
+                let style = match headers[i] {
+                    "Member" | "ID" | "Author" => ACCENT,
+                    "Status" => {
+                        state_style(cell.split_once(' ').map_or(cell.as_str(), |(_, s)| s)).1
+                    }
+                    "Adapter" | "Effort" | "Source" => MUTED,
+                    _ => "",
+                };
+                if stacked {
+                    if i == 0 {
+                        self.line(0, ACCENT, cell);
+                    } else if cell != "—" {
+                        if headers[i] == "Model"
+                            || headers[i] == "Title"
+                            || headers[i] == "Assignment"
+                        {
+                            self.line(2, style, cell);
+                        } else {
+                            self.line(2, style, &format!("{}  {cell}", headers[i]));
+                        }
+                    }
+                } else {
+                    line.push_str(&self.paint(style, &clean(cell)));
+                    if i + 1 < N {
+                        line.push_str(&" ".repeat(widths[i] + 2 - cell.width()));
+                    }
+                }
+            }
+            if !stacked {
+                println!("{indent}{line}");
+            }
+        }
+    }
+
+    pub fn team(&self, project: &Project, config: &Value, effective: bool) {
+        let members = config["team"].as_object().unwrap();
+        let default = project.team.default_recipient();
+        self.heading(&format!(
+            "Team · {} member{}",
+            members.len(),
+            if members.len() == 1 { "" } else { "s" }
+        ));
+        let mut ordered = members.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|(id, _)| Some(id.as_str()) != default);
+        let data = ordered
+            .iter()
+            .map(|(id, r)| {
+                [
+                    who(id),
+                    r["model"].as_str().unwrap_or("unresolved").into(),
+                    text(&r["adapter"]).into(),
+                    text(&r["effort"]).into(),
+                ]
+            })
+            .collect();
+        self.table(["Member", "Model", "Adapter", "Effort"], data);
+        if self.tty && !members.is_empty() {
+            println!();
+        }
+        if let Some(id) = default {
+            if self.tty {
+                self.field("Default", &who(id));
+            } else {
+                println!("Default recipient: {id}");
+            }
+        } else if members.is_empty() {
+            self.hint("No members. Define a team in noxlet.yaml or .noxlet/team/.");
+        } else {
+            self.hint(
+                "No default recipient. Use --to <MEMBER> or set default_member in noxlet.yaml.",
+            );
+        }
+        if effective || self.verbose {
+            let limits = &config["limits"];
+            self.field(
+                "Limits",
+                &format!(
+                    "{} workers · {} runs per task · depth {}",
+                    limits["concurrency"],
+                    limits["max_runs_per_task"],
+                    limits["max_delegation_depth"]
+                ),
+            );
+            self.field("Concurrency", text(&config["origins"]["concurrency"]));
+            for (_, member) in ordered {
+                self.member(member, true);
+            }
+        }
+    }
+
+    pub fn member(&self, m: &Value, full: bool) {
+        self.heading(&who(text(&m["id"])));
+        if let Some(desc) = m["description"].as_str() {
+            self.line(0, "", desc);
+        }
+        self.heading("Execution");
+        for (key, label) in [
+            ("adapter", "Adapter"),
+            ("model", "Model"),
+            ("effort", "Effort"),
+            ("session", "Session"),
+            ("tools", "Tools"),
+        ] {
+            let fallback = if key == "model" {
+                "unresolved"
+            } else {
+                "default"
+            };
+            self.field(label, m[key].as_str().unwrap_or(fallback));
+        }
+        if let Some(p) = m["profile"].as_str() {
+            self.field("Profile", p);
+        }
+        self.heading("Collaboration");
+        for (key, label) in [("delegate", "Delegate"), ("communicate", "Communicate")] {
+            let names = people(&m["permissions"][key]);
+            self.field(label, if names.is_empty() { "none" } else { &names });
+        }
+        if let Some(skills) = m["skills"].as_object().filter(|s| !s.is_empty()) {
+            self.heading("Skills");
+            for (name, skill) in skills {
+                if full {
+                    self.field(name, text(&skill["source"]));
+                } else {
+                    self.line(2, "", name);
+                }
+            }
+        }
+        if self.tty {
+            println!();
+        }
+        self.field("Source", text(&m["source"]));
+        if full {
+            self.heading("Setting origins");
+            for (k, v) in m["origins"].as_object().unwrap() {
+                self.field(k, text(v));
+            }
+            self.heading("Instructions");
+            self.line(0, "", text(&m["instructions"]));
+        } else {
+            self.hint("Use --verbose for instructions and setting origins.");
+        }
+    }
+
+    pub fn preferences(&self, v: &Value) {
+        self.heading("Saved preferences");
+        self.field("Default model", v["model"].as_str().unwrap_or("not set"));
+        self.field(
+            "Workers",
+            &v["workers"]
+                .as_u64()
+                .map_or_else(|| "not set".into(), |n| n.to_string()),
+        );
+        for (name, row) in v["members"].as_object().unwrap() {
+            self.field(&who(name), text(&row["model"]));
+        }
+        self.hint("Applied at startup. See noxlet team for effective settings.");
+    }
+
+    pub fn queued(&self, t: &Task, stopped: bool) {
+        let member = who(&t.assignment.name);
+        if t.state == "queued" {
+            self.receipt(&format!("Queued {} → {member}", t.id));
+        } else {
+            self.line(
+                0,
+                WARN,
+                &format!("{}  {} → {member}", self.badge(&t.state), t.id),
+            );
+        }
+        self.line(2, "", &t.title);
+        if self.verbose {
+            self.field("Discussion", &t.thread);
+        }
+        if !t.blocked_by.is_empty() {
+            self.field("Blocked by", &t.blocked_by.join(", "));
+        }
+        if t.state == "waiting" {
+            self.hint("Review the request with noxlet decision.");
+        } else if stopped {
+            self.hint("Supervisor is stopped. Run noxlet start to begin.");
+        }
+    }
+
+    pub fn tasks(&self, tasks: &[Task]) {
+        if tasks.is_empty() {
+            self.hint("No tasks. Try noxlet task \"Your assignment\".");
+            return;
+        }
+        self.heading(&format!("Tasks · {}", tasks.len()));
+        let mut children: HashMap<Option<&str>, Vec<&Task>> = HashMap::new();
+        for task in tasks {
+            children
+                .entry(task.parent.as_deref())
+                .or_default()
+                .push(task);
+        }
+        let mut data = Vec::new();
+        let mut stack = vec![(None::<&Task>, String::new())];
+        while let Some((parent, prefix)) = stack.pop() {
+            if let Some(t) = parent {
+                let mut title = t.title.clone();
+                if !t.blocked_by.is_empty() {
+                    title += &format!("  (blocked by {})", t.blocked_by.join(", "));
+                }
+                if self.verbose {
+                    title += &format!("  · {} · generation {}", t.thread, t.generation);
+                }
+                data.push([
+                    format!("{prefix}{}", t.id),
+                    self.badge(&t.state),
+                    who(&t.assignment.name),
+                    title,
+                ]);
+            }
+            let id = parent.map(|t| t.id.as_str());
+            if let Some(group) = children.get(&id) {
+                for (i, t) in group.iter().enumerate().rev() {
+                    let branch = match parent {
+                        None => String::new(),
+                        Some(p) if !self.tty => format!("{} > ", p.id),
+                        Some(_) => {
+                            let base = prefix.replace("├─ ", "│  ").replace("└─ ", "   ");
+                            format!(
+                                "{base}{}",
+                                if i + 1 == group.len() {
+                                    "└─ "
+                                } else {
+                                    "├─ "
+                                }
+                            )
+                        }
+                    };
+                    stack.push((Some(*t), branch));
+                }
+            }
+        }
+        self.table(["ID", "Status", "Member", "Title"], data);
+    }
+
+    pub fn task(&self, t: &Task, all: &[Task], records: &[Value], pending: &[Value]) {
+        self.heading(&format!("{} · {}", t.id, t.title));
+        self.line(0, state_style(&t.state).1, &self.badge(&t.state));
+        self.field("Assigned to", &who(&t.assignment.name));
+        self.field("Discussion", &t.thread);
+        self.field("Attempts", &t.generation.to_string());
+        if let Some(id) = &t.parent {
+            self.field("Parent", id);
+        }
+        if !t.blocked_by.is_empty() {
+            self.field("Blocked by", &t.blocked_by.join(", "));
+        }
+        if let Some(minutes) = t.every_minutes {
+            self.field("Repeat", &format!("every {minutes} minutes"));
+        }
+        if self.verbose {
+            self.field("Generation", &t.generation.to_string());
+            self.field("Adapter", &t.assignment.agent.adapter);
+            if let Some(model) = &t.assignment.agent.model {
+                self.field("Pinned model", model);
+            }
+            self.field("Instructions", &t.assignment.agent.instructions);
+        }
+        if let Some(detail) = &t.evidence {
+            self.heading("Result");
+            self.line(0, "", detail);
+        }
+        if let Some(reason) = &t.error {
+            self.line(0, BAD, reason);
+        }
+        let children = all
+            .iter()
+            .filter(|c| c.parent.as_ref() == Some(&t.id))
+            .map(|c| {
+                [
+                    c.id.clone(),
+                    self.badge(&c.state),
+                    who(&c.assignment.name),
+                    c.title.clone(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            self.heading("Subtasks");
+            self.table(["ID", "Status", "Member", "Title"], children);
+        }
+        if !records.is_empty() {
+            self.records(records);
+        }
+        for d in pending.iter().filter(|d| d["task_id"] == t.id) {
+            self.question(d, false);
+        }
+    }
+
+    pub fn message(&self, v: &Value) {
+        let recipients = people(&v["recipients"]);
+        let action = if recipients.is_empty() {
+            "Posted".into()
+        } else if v["kind"] == "question" {
+            format!("Asked {recipients}")
+        } else {
+            format!("Sent to {recipients}")
+        };
+        self.receipt(&format!(
+            "{action} · {} · {}",
+            text(&v["thread"]),
+            text(&v["id"])
+        ));
+    }
+
+    pub fn thread(&self, v: &Value) {
+        if let Some(list) = v["threads"].as_array() {
+            if list.is_empty() {
+                self.hint("No threads.");
+                return;
+            }
+            self.heading(&format!("Threads · {}", list.len()));
+            self.table(
+                ["ID", "Messages", "Discussion"],
+                list.iter()
+                    .map(|r| {
+                        [
+                            text(&r["id"]).into(),
+                            r["messages"].to_string(),
+                            text(&r["title"]).into(),
+                        ]
+                    })
+                    .collect(),
+            );
+        } else if let Some(enabled) = v["subscribed"].as_bool() {
+            self.receipt(&format!(
+                "{} {} · {}",
+                if enabled {
+                    "Subscribed"
+                } else {
+                    "Unsubscribed"
+                },
+                who(text(&v["member"])),
+                text(&v["thread"])
+            ));
+        } else if v["messages"].is_null() {
+            self.receipt(&format!("{} · {}", text(&v["id"]), text(&v["title"])));
+        } else {
+            let (id, title) = (text(&v["id"]), text(&v["title"]));
+            if self.tty {
+                self.heading(&format!("{title} · {id}"));
+            } else {
+                self.line(0, "", &format!("{id} · {title}"));
+            }
+            if self.verbose {
+                for p in rows(&v["participants"]) {
+                    self.field(
+                        if p["subscribed"] == true {
+                            "Subscribed"
+                        } else {
+                            "Participant"
+                        },
+                        &who(text(&p["member"])),
+                    );
+                }
+            }
+            let mut targets: HashMap<&str, Vec<String>> = HashMap::new();
+            for d in rows(&v["deliveries"]) {
+                let name = text(&d["member"]);
+                targets
+                    .entry(text(&d["message"]))
+                    .or_default()
+                    .push(if self.tty { who(name) } else { name.into() });
+            }
+            for m in rows(&v["messages"]) {
+                let id = text(&m["id"]);
+                let sender = text(&m["sender"]);
+                let reply = m["reply_to"]
+                    .as_str()
+                    .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
+                let addressed = targets.get(id).map_or_else(String::new, |names| {
+                    format!(
+                        " {} {}",
+                        if self.tty { "→" } else { "->" },
+                        names.join(", ")
+                    )
+                });
+                if self.tty {
+                    self.line(
+                        0,
+                        ACCENT,
+                        &format!("{}{addressed} · {id}{reply}", who(sender)),
+                    );
+                    self.line(0, "", text(&m["text"]));
+                    println!();
+                } else {
+                    self.line(
+                        0,
+                        "",
+                        &format!("{id} {sender}{reply}{addressed}: {}", text(&m["text"])),
+                    );
+                }
+            }
+            for d in rows(&v["deliveries"])
+                .iter()
+                .filter(|d| self.verbose || d["state"] != "done")
+            {
+                let state = text(&d["state"]);
+                let name = text(&d["member"]);
+                let mut line = format!(
+                    "{} {}: {} {}",
+                    text(&d["id"]),
+                    if self.tty { who(name) } else { name.into() },
+                    self.badge(state),
+                    d["error"].as_str().unwrap_or("")
+                );
+                if self.verbose {
+                    line += &format!(
+                        " · {} · generation {}",
+                        text(&d["message"]),
+                        d["generation"]
+                    );
+                }
+                self.line(0, state_style(state).1, &line);
+            }
+        }
+    }
+
+    pub fn records(&self, records: &[Value]) {
+        if records.is_empty() {
+            self.hint("No records.");
+            return;
+        }
+        self.heading(&format!("Decisions · {}", records.len()));
+        self.table(
+            ["ID", "Author", "Choice"],
+            records
+                .iter()
+                .map(|r| {
+                    let mut title = text(&r["title"]).to_owned();
+                    if let Some(id) = r["superseded_by"].as_str() {
+                        title += &format!("  (superseded by {id})");
+                    }
+                    if self.verbose {
+                        title += &format!(" · {}", text(&r["reason"]));
+                    }
+                    [text(&r["id"]).into(), who(text(&r["author"])), title]
+                })
+                .collect(),
+        );
+    }
+    pub fn record(&self, r: &Value) {
+        self.heading(&format!("{} · {}", text(&r["id"]), text(&r["title"])));
+        self.field("Author", &who(text(&r["author"])));
+        self.field("Reason", text(&r["reason"]));
+        for a in rows(&r["alternatives"]) {
+            self.field("Alternative", text(a));
+        }
+        for (k, label) in [
+            ("task", "Task"),
+            ("thread", "Discussion"),
+            ("delivery", "Delivery"),
+            ("supersedes", "Supersedes"),
+            ("superseded_by", "Superseded by"),
+        ] {
+            if let Some(v) = r[k].as_str() {
+                self.field(label, v);
+            }
+        }
+    }
+    pub fn question(&self, d: &Value, detail: bool) {
+        let id = text(&d["id"]);
+        let task = text(&d["task_id"]);
+        let requester = if d["approval"] == true {
+            "Approval".into()
+        } else {
+            who(text(&d["requester"]))
+        };
+        self.heading(&format!("{id} · {requester} · {task}"));
+        if detail || self.verbose || d["approval"] == true {
+            self.field("Assignment", text(&d["instruction"]));
+        }
+        self.line(0, WARN, text(&d["question"]));
+        for (i, opt) in rows(&d["options"]).iter().enumerate() {
+            self.line(2, "", &format!("{}. {}", i + 1, text(opt)));
+        }
+        if let Some(r) = d["recommendation"].as_str() {
+            self.field("Recommendation", r);
+        }
+        if detail || self.verbose {
+            for entry in rows(&d["discussion"]) {
+                self.field("Comment", text(entry));
+            }
+        }
+        if self.verbose {
+            self.field("Generation", &d["generation"].to_string());
+            self.field("Revision", text(&d["revision"]));
+        }
+        if d["state"] == "pending" {
+            if d["approval"] == true {
+                self.hint(&format!("noxlet decision answer {id} approve"));
+                self.hint(&format!("noxlet decision answer {id} reject"));
+            } else {
+                self.hint(&format!(
+                    "Answer with noxlet decision answer {id} \"your answer\""
+                ));
+            }
+        } else {
+            self.field("State", text(&d["state"]));
+            if let Some(a) = d["answer"].as_str() {
+                self.field("Answer", a);
+            }
+        }
+    }
+
+    pub fn questions(&self, list: &[Value]) {
+        if list.is_empty() {
+            self.hint("No pending decisions.");
+            return;
+        }
+        self.line(
+            0,
+            BOLD,
+            &format!(
+                "{} pending question{}",
+                list.len(),
+                if list.len() == 1 { "" } else { "s" }
+            ),
+        );
+        for d in list {
+            self.question(d, false);
+        }
+    }
+
+    pub fn workers(&self, list: &[Value]) {
+        if list.is_empty() {
+            self.hint("No active workers.");
+            return;
+        }
+        self.heading("Working");
+        self.table(
+            ["Member", "ID", "Assignment"],
+            list.iter()
+                .map(|w| {
+                    let mut title = text(&w["title"]).to_owned();
+                    if self.verbose {
+                        title += &format!(
+                            " · {} · {} · PID {} · generation {}",
+                            text(&w["adapter"]),
+                            text(&w["model"]),
+                            w["pid"],
+                            w["generation"]
+                        );
+                    }
+                    [who(text(&w["member"])), text(&w["task_id"]).into(), title]
+                })
+                .collect(),
+        );
+    }
+
+    pub fn status(&self, project: &Project, s: &Value, config: Option<&Value>) {
+        let name = project
+            .root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let state = text(&s["supervisor"]);
+        let path = env::home_dir()
+            .and_then(|h| project.root.strip_prefix(h).ok())
+            .map_or_else(
+                || project.root.clone(),
+                |p| std::path::Path::new("~").join(p),
+            );
+        if self.tty {
+            let badge = self.badge(state);
+            let gap = self
+                .width
+                .min(92)
+                .saturating_sub(name.width() + badge.width() + 2);
+            println!();
+            if gap >= 2 {
+                println!(
+                    "  {}{:gap$}{}",
+                    self.paint(BOLD, &clean(&name)),
+                    "",
+                    self.paint(state_style(state).1, &badge)
+                );
+            } else {
+                self.line(0, BOLD, &name);
+                self.line(0, state_style(state).1, &badge);
+            }
+            self.hint(&path.display().to_string());
+            println!();
+        } else {
+            self.field("Project", &path.display().to_string());
+            self.field("Supervisor", state);
+        }
+        for (key, label) in [("tasks", "Tasks"), ("deliveries", "Deliveries")] {
+            let counts = s[key]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(_, count)| **count != 0)
+                .map(|(k, n)| {
+                    if self.tty {
+                        format!("{} {n} {}", state_style(k).0, k.replace('_', " "))
+                    } else {
+                        format!("{n} {k}")
+                    }
+                })
+                .collect::<Vec<_>>();
+            if self.tty && key == "deliveries" && counts.is_empty() {
+                continue;
+            }
+            self.field(
+                label,
+                &if counts.is_empty() {
+                    "none".into()
+                } else {
+                    counts.join(", ")
+                },
+            );
+        }
+        let workers = rows(&s["workers"]);
+        if let Some(c) = config {
+            let count = c["team"].as_object().unwrap().len();
+            let slots = if state == "stopped" {
+                format!("0/{} workers", c["limits"]["concurrency"])
+            } else {
+                format!("{} active", workers.len())
+            };
+            self.field(
+                "Team",
+                &format!(
+                    "{count} member{} · {slots}",
+                    if count == 1 { "" } else { "s" }
+                ),
+            );
+        } else {
+            self.field("Workers", &workers.len().to_string());
+            self.line(
+                0,
+                WARN,
+                "Team settings unavailable. Run noxlet config validate.",
+            );
+        }
+        if self.verbose {
+            self.field("Project ID", text(&s["project_id"]));
+            self.field("Profile", text(&s["profile"]));
+            if let Some(pid) = s["owner"].as_i64() {
+                self.field("Owner PID", &pid.to_string());
+            }
+            for (id, a) in s["adapters"].as_object().into_iter().flatten() {
+                self.field(
+                    id,
+                    &format!("{} · {}", text(&a["version"]), text(&a["executable"])),
+                );
+            }
+        }
+        if !workers.is_empty() {
+            self.workers(workers);
+        }
+        let issues = rows(&s["issues"]);
+        let questions = rows(&s["questions"]);
+        if !issues.is_empty() || !questions.is_empty() || !s["blocked_route"].is_null() {
+            self.heading("Needs your attention");
+            if let Some(route) = s["blocked_route"].as_str() {
+                self.line(0, WARN, &format!("Exhausted route: {route}"));
+                if let Some(at) = s["retry_at"].as_i64() {
+                    self.field("Retry at", &format!("{at} (Unix seconds)"));
+                }
+            }
+            for d in questions {
+                self.line(
+                    0,
+                    WARN,
+                    &format!(
+                        "{} · {} · {}  {}",
+                        text(&d["id"]),
+                        text(&d["task_id"]),
+                        if d["approval"] == true {
+                            "Approval".into()
+                        } else {
+                            who(text(&d["requester"]))
+                        },
+                        text(&d["question"])
+                    ),
+                );
+                if d["approval"] == true {
+                    self.line(2, "", text(&d["instruction"]));
+                }
+            }
+            if !questions.is_empty() {
+                self.hint("Review options with noxlet decision.");
+            }
+            for i in issues
+                .iter()
+                .take(if self.verbose { usize::MAX } else { 5 })
+            {
+                self.line(
+                    0,
+                    BAD,
+                    &format!(
+                        "{} · {} · {}  {}",
+                        text(&i["id"]),
+                        who(text(&i["member"])),
+                        self.badge(text(&i["state"])),
+                        i["error"].as_str().unwrap_or_else(|| text(&i["title"]))
+                    ),
+                );
+            }
+            if issues.len() > 5 && !self.verbose {
+                self.hint(&format!(
+                    "{} more · noxlet status --verbose",
+                    issues.len() - 5
+                ));
+            }
+            if issues.iter().any(|i| i["state"] == "needs_reconciliation") {
+                self.hint("Verify stopped attempts before reconciliation. Inspect noxlet report.");
+            }
+        } else if state == "stopped"
+            && let Some(config) = config
+        {
+            if s["tasks"]["queued"] != 0 || s["deliveries"]["queued"] != 0 {
+                self.hint("Run noxlet start to begin processing.");
+            } else if s["tasks"].as_object().unwrap().values().all(|n| *n == 0) {
+                match config["team"].as_object().unwrap().len() {
+                    0=>self.hint("Define a member in noxlet.yaml or .noxlet/team/."),
+                    n if n>1 && config["default_member"].is_null()=>self.hint("Choose a recipient with noxlet team, then use noxlet task --to <MEMBER> \"Your assignment\"."),
+                    _=>self.hint("Create your first task with noxlet task \"Your assignment\"."),
+                }
+            }
+        } else if state == "paused" {
+            self.hint("Run noxlet resume to continue.");
+        }
+    }
+
+    pub fn report(&self, report: &Value) {
+        let attention = rows(&report["attention"]);
+        let tasks = rows(&report["tasks"]);
+        let requests = rows(&report["requests"]);
+        if tasks.is_empty() && attention.is_empty() && requests.is_empty() {
+            self.hint("No tasks or worker runs to report.");
+            return;
+        }
+        if !attention.is_empty() && self.tty {
+            self.heading("Needs your attention");
+        }
+        for item in attention {
+            let generation = item["generation"]
+                .as_i64()
+                .map_or_else(String::new, |g| format!(" #{g}"));
+            let reason = item["error"]
+                .as_str()
+                .map_or_else(String::new, |e| format!(" ({e})"));
+            self.line(
+                0,
+                WARN,
+                &format!(
+                    "Attention {}: {}{generation} {} {}{reason}",
+                    text(&item["root"]),
+                    text(&item["job"]),
+                    text(&item["member"]),
+                    text(&item["state"])
+                ),
+            );
+        }
+        if !tasks.is_empty() && self.tty {
+            self.heading("Results");
+        }
+        for t in tasks {
+            let state = text(&t["state"]);
+            self.line(
+                0,
+                state_style(state).1,
+                &format!(
+                    "{}  {}  {}",
+                    text(&t["id"]),
+                    self.badge(state),
+                    text(&t["title"])
+                ),
+            );
+            self.line(
+                2,
+                MUTED,
+                &format!("{} · {}", who(text(&t["member"])), text(&t["thread"])),
+            );
+            for k in ["parent", "result", "error"] {
+                if let Some(v) = t[k].as_str() {
+                    self.line(2, "", &format!("{k}: {v}"));
+                }
+            }
+        }
+        for (section, items) in [
+            ("By request", requests),
+            ("By member", rows(&report["usage"])),
+        ] {
+            if items.is_empty() {
+                continue;
+            }
+            self.heading(section);
+            for u in items {
+                let number = |key: &str| {
+                    if !u[key].is_null() {
+                        u[key].to_string()
+                    } else if u["known"][key].is_null() {
+                        "unknown".to_owned()
+                    } else {
+                        format!(
+                            "{} known ({}/{})",
+                            u["known"][key], u["measured_runs"][key], u["runs"]
+                        )
+                    }
+                };
+                let label = if let Some(root) = u["root"].as_str() {
+                    format!("Request {root}")
+                } else {
+                    let effort = u["effort"]
+                        .as_str()
+                        .map_or_else(String::new, |e| format!("#{e}"));
+                    format!(
+                        "{} · {} · {}{effort}",
+                        who(text(&u["member"])),
+                        text(&u["adapter"]),
+                        text(&u["model"])
+                    )
+                };
+                self.line(0, ACCENT, &label);
+                self.line(
+                    2,
+                    "",
+                    &format!(
+                        "runs: {} · {} ms · steps: {} · tools: {}",
+                        u["runs"],
+                        number("elapsed_ms"),
+                        number("steps"),
+                        number("tool_calls")
+                    ),
+                );
+                self.line(
+                    2,
+                    MUTED,
+                    &format!(
+                        "tokens in/out: {}/{} · cache read/write: {}/{} · reported cost: {}",
+                        number("input_tokens"),
+                        number("output_tokens"),
+                        number("cache_read_tokens"),
+                        number("cache_write_tokens"),
+                        number("cost")
+                    ),
+                );
+            }
+        }
+        if self.verbose && !rows(&report["attempts"]).is_empty() {
+            self.heading("Attempts");
+            for a in rows(&report["attempts"]) {
+                self.line(
+                    0,
+                    "",
+                    &format!(
+                        "{} #{} · {} · {} · {} · {} prompt bytes",
+                        text(&a["job"]),
+                        a["generation"],
+                        who(text(&a["member"])),
+                        text(&a["route"]),
+                        text(&a["state"]),
+                        a["prompt_bytes"]
+                            .as_u64()
+                            .map_or_else(|| "unknown".into(), |n| n.to_string())
+                    ),
+                );
+            }
+        }
+    }
+
+    pub fn event(&self, seq: i64, kind: &str, data: &Value) -> String {
+        let mut fields = Vec::new();
+        for (k, v) in data.as_object().into_iter().flatten() {
+            if v.is_null()
+                || (!self.verbose
+                    && matches!(
+                        k.as_str(),
+                        "revision" | "pid" | "prompt_bytes" | "resumed" | "operator"
+                    ))
+            {
+                continue;
+            }
+            let value = match v {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join(","),
+                Value::Object(_) => continue,
+                _ => v.to_string(),
+            };
+            fields.push(format!("{k}={value}"));
+        }
+        let label = format!("{seq}  {kind}");
+        let info = fields.join("  ");
+        if self.tty && label.width() + info.width() + 4 > self.width {
+            format!(
+                "{}\n{}",
+                self.formatted(0, ACCENT, &label),
+                self.formatted(2, "", &info)
+            )
+        } else {
+            format!("{}  {}", self.formatted(0, ACCENT, &label), clean(&info))
+        }
+    }
+}
+
+pub fn diagnostic(err: &Error, verbose: bool) {
+    let ui = Ui::stream(io::stderr(), verbose);
+    let (title, hint) = match err.code.as_str() {
+        "project_not_found" => (
+            "No project found",
+            "Run noxlet init in the directory you want to configure.",
+        ),
+        "invalid_config" => (
+            "Invalid team configuration",
+            "Check noxlet.yaml and run noxlet config validate.",
+        ),
+        "unknown_member" | "missing_member" => (
+            "No matching team member",
+            "Run noxlet team to see available recipients.",
+        ),
+        "unknown_task" => ("Task not found", "Run noxlet task list to check the ID."),
+        "unknown_thread" => (
+            "Discussion not found",
+            "Run noxlet thread list to check the ID.",
+        ),
+        "decision_conflict" | "decision_not_found" => (
+            "Decision unavailable",
+            "Run noxlet decision to see pending questions.",
+        ),
+        "untrusted_project" => (
+            "Project is not trusted",
+            "Only enable execution in a project you trust.",
+        ),
+        "missing_model" => (
+            "No model configured",
+            "Inspect effective routes with noxlet team.",
+        ),
+        "missing_executable" => (
+            "Adapter not configured",
+            "Check the adapter path and run noxlet start again.",
+        ),
+        "unsupported_schema" => ("Incompatible project state", ""),
+        "retry_conflict" | "not_running" | "already_running" | "supervisor_active" => (
+            "Operation unavailable",
+            "Check noxlet status before continuing.",
+        ),
+        _ => ("Command failed", ""),
+    };
+    let label = if ui.tty {
+        format!("✗ {title}")
+    } else {
+        format!("error: {title}")
+    };
+    eprintln!("{}", ui.formatted(0, BAD, &label));
+    let message = if err.code == "project_not_found" {
+        "No noxlet.yaml in this directory or its parents."
+    } else {
+        &err.message
+    };
+    eprintln!("{}", ui.formatted(2, "", message));
+    if !hint.is_empty() {
+        eprintln!("{}", ui.formatted(2, MUTED, hint));
+    }
+    if verbose {
+        eprintln!("{}", ui.formatted(2, MUTED, &format!("Code: {}", err.code)));
+    }
+}

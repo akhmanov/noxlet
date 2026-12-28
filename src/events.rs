@@ -65,7 +65,20 @@ pub fn log(
     json: bool,
     follow: bool,
     filter: &Filter,
+    ui: &crate::ui::Ui,
 ) -> Result<(), Error> {
+    // A transient empty reader would never see the first durable event. Anchor
+    // the cursor at zero before waiting, even if intake wins the open race.
+    let mut after = after;
+    if follow && !store::exists(project)? {
+        if after.unwrap_or(0) != 0 {
+            return Err(Error::new("invalid_cursor", "Last available sequence is 0"));
+        }
+        after = Some(0);
+        while !store::exists(project)? {
+            std::thread::sleep(Duration::from_millis(75));
+        }
+    }
     let db = store::reader(project)?;
     let high: i64 = db.query_row("SELECT coalesce(max(sequence),0) FROM events", [], |r| {
         r.get(0)
@@ -150,7 +163,7 @@ pub fn log(
                     json!({"project_id":project.id, "sequence":sequence, "type":kind, "data":data})
                 )
             } else {
-                writeln!(out, "{sequence}\t{kind}\t{data}")
+                writeln!(out, "{}", ui.event(sequence, &kind, &data))
             };
             if let Err(err) = result.and_then(|_| out.flush()) {
                 if err.kind() == io::ErrorKind::BrokenPipe {

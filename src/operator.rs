@@ -1,6 +1,6 @@
 use crate::{Error, assignment, events::append, project::Project, store};
 use clap::Subcommand;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -118,7 +118,7 @@ impl Settings {
 }
 
 pub fn effective(project: &Project) -> Result<Value, Error> {
-    let prefs = if project.state.join("state.db").try_exists()? {
+    let prefs = if store::exists(project)? {
         settings(&store::reader(project)?)?
     } else {
         Settings::default()
@@ -164,34 +164,32 @@ pub fn config(project: &Project, action: Option<&Config>) -> Result<Value, Error
         return Err(Error::new("invalid_id", "Invalid member ID"));
     }
     let key = member.unwrap_or_default();
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(Config::Set { model, workers, .. }) = action {
-        if member.is_some_and(|id| {
-            project
-                .team
-                .agents
-                .get(id)
-                .is_none_or(|a| a.adapter != "opencode")
-        }) {
-            return Err(Error::new(
-                "invalid_route",
-                "Select an OpenCode team member",
-            ));
-        }
-        if model.as_deref().is_some_and(|m| !valid_model(m)) {
-            return Err(Error::new("invalid_route", "Expected provider/model"));
-        }
-        tx.execute(
+    store::write(project, |tx| {
+        if let Some(Config::Set { model, workers, .. }) = action {
+            if member.is_some_and(|id| {
+                project
+                    .team
+                    .agents
+                    .get(id)
+                    .is_none_or(|a| a.adapter != "opencode")
+            }) {
+                return Err(Error::new(
+                    "invalid_route",
+                    "Select an OpenCode team member",
+                ));
+            }
+            if model.as_deref().is_some_and(|m| !valid_model(m)) {
+                return Err(Error::new("invalid_route", "Expected provider/model"));
+            }
+            tx.execute(
             "INSERT INTO preferences(member,model,workers) VALUES(?1,?2,?3)
              ON CONFLICT(member) DO UPDATE SET model=coalesce(excluded.model,model),workers=coalesce(excluded.workers,workers)",
             params![key,model,workers],
         )?;
-    } else {
-        tx.execute("DELETE FROM preferences WHERE member=?1", [key])?;
-    }
-    append(&tx, "config.changed", json!({"member":member}))?;
-    let result = json!(settings(&tx)?);
-    tx.commit()?;
-    Ok(result)
+        } else {
+            tx.execute("DELETE FROM preferences WHERE member=?1", [key])?;
+        }
+        append(tx, "config.changed", json!({"member":member}))?;
+        Ok(json!(settings(tx)?))
+    })
 }

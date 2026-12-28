@@ -1,6 +1,12 @@
 # Noxlet CLI
 
-Run commands in one project root or a subdirectory. `init` operates on the current directory. Use `--help` on any command for its arguments.
+Run commands in one project root or a subdirectory. The nearest valid `noxlet.yaml` is enough: inspection returns an empty, stopped queue until the first write. A malformed marker blocks discovery of any parent project. Only `init` creates a starter configuration, in the current directory. Use `--help` on any command for its arguments.
+
+## Reading the terminal
+
+Use `team` for the roster and `status` for active work, questions and failures. Follow IDs into `task show t1`, `thread show th1` or `decision show d1`. On narrow terminals lists switch from aligned columns to stacked entries. State labels work without color. Set `NO_COLOR` to disable ANSI styling; pipes and `TERM=dumb` use plain text. Use `--verbose` for setting origins, instructions, worker details or individual attempts. `--json` takes precedence for scripts.
+
+Inspection does not initialize project state. The first accepted task, message, thread, decision record or saved preference creates the database automatically. `start` prepares the queue before probing workers, even if a probe fails. `log -f` and `decision subscribe` may start before the queue exists. Use `--after 0` to include events committed before the listener started.
 
 ## Local control loop
 
@@ -28,7 +34,7 @@ When upgrading, move process instructions from `leader`, `roles`, `workflows` an
 
 ### Start your own team
 
-In an empty directory, save this as `noxlet.yaml` **before** running `init`:
+In an empty directory, save this as `noxlet.yaml`:
 
 ```yaml
 default_member: writer
@@ -40,13 +46,13 @@ team:
 ```sh
 noxlet config validate
 noxlet team
-noxlet init
+noxlet status
 noxlet task "Announce the free book swap on 17 May at 14:00."
 noxlet task --to editor --after t1 "Check the date, time and free entry."
 noxlet task list
 ```
 
-Expect `Default recipient: writer`, then `t1` for `writer` and `t2` for `editor` blocked by `t1`. Use the actual ID if the queue already contains work. Both assignments stay local until you configure a [worker route](#worker-route) and start supervision. `--after` passes the successful draft to the editor without granting either member delegation rights.
+Expect `writer` first and marked as the default recipient, then `t1` for `writer` and `t2` for `editor` blocked by `t1`. Use the actual ID if the queue already contains work. Both assignments stay local until you configure a [worker route](#worker-route) and start supervision. `--after` passes the successful draft to the editor without granting either member delegation rights.
 
 `team` displays the default or sole recipient. With several members and no `default_member`, use `--to` on each assignment. Unknown or ambiguous recipients fail before queuing. `team show writer --json` includes instructions, permissions and execution settings for a new assignment. No model call is needed for routing.
 
@@ -227,8 +233,8 @@ This takes two submissions. If the editor needs to decide who should be involved
 | Question | Command |
 | --- | --- |
 | Who receives new work? | `noxlet team` |
-| Where did one member's settings come from? | `noxlet team show writer` |
-| What is saved in this project's database? | `noxlet config` (also `config show`, after `init`) |
+| Where did one member's settings come from? | `noxlet team show writer --verbose` |
+| What is saved in this project's database? | `noxlet config` (also `config show`) |
 | What settings win for the next start? | `noxlet team --json` (same snapshot as `config show --effective --json`) |
 | What actually ran? | `noxlet report --json` |
 
@@ -244,7 +250,7 @@ Saved preferences apply on the next supervisor start. Member model overrides app
 
 ## Worker route
 
-From the project root, with OpenCode v2 on `PATH`, set project trust and the starter's model. Replace `provider/model` with an available model ID. Copy the `project_id` value from `noxlet init --json` (safe to repeat while stopped) in place of `paste-project-id-here`.
+From the project root, with OpenCode v2 on `PATH`, set project trust and the starter's model. Replace `provider/model` with an available model ID. Copy the `project_id` value from `noxlet status --json` in place of `paste-project-id-here`.
 
 ```sh
 export NOXLET_TRUSTED_PROJECT="$(pwd -P)"

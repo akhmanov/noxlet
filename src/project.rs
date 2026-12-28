@@ -1,5 +1,5 @@
 use crate::{
-    Error,
+    Error, store,
     team::{STARTER, Team},
 };
 use sha2::{Digest, Sha256};
@@ -48,30 +48,32 @@ impl Project {
     fn load(root: &Path, load_team: bool) -> Result<Self, Error> {
         let path = root.join(CONFIG);
         let meta = path.symlink_metadata()?;
-        if !meta.is_file() || (load_team && meta.len() > 256 * 1024) {
-            return Err(Error::new(
+        let invalid_marker = || {
+            Error::new(
                 "invalid_config",
                 "Expected a regular noxlet.yaml up to 256 KiB",
-            ));
-        }
+            )
+        };
         let home = env::var_os("NOXLET_HOME")
             .filter(|p| !p.is_empty())
             .map(|p| root.join(p))
             .or_else(|| env::home_dir().map(|p| p.join(".noxlet")))
             .ok_or_else(|| Error::new("missing_home", "Set NOXLET_HOME to a local directory"))?;
-        // A broken definition must not prevent inspection or shutdown of its owner.
-        let team = if load_team {
-            Team::parse(root, &home, &fs::read_to_string(path)?)?
-        } else {
-            Team::default()
-        };
         let id = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
-        Ok(Self {
-            team,
+        let mut project = Self {
+            team: Team::default(),
             root: root.into(),
             state: home.join("projects").join(&id),
             id,
-        })
+        };
+        // A broken definition must not prevent inspection or shutdown of existing state.
+        if load_team || !store::exists(&project)? {
+            if !meta.is_file() || meta.len() > 256 * 1024 {
+                return Err(invalid_marker());
+            }
+            project.team = Team::parse(root, &home, &fs::read_to_string(path)?)?;
+        }
+        Ok(project)
     }
 }
 

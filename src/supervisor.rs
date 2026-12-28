@@ -57,6 +57,10 @@ pub fn backlog(project: &Project) -> Result<Vec<store::Task>, Error> {
 }
 
 pub fn status(project: &Project) -> Result<Value, Error> {
+    snapshot(project, false)
+}
+
+pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
     let mut db = store::reader(project)?;
     let tx = db.transaction()?;
     let mut result = tx.query_row(
@@ -123,10 +127,29 @@ pub fn status(project: &Project) -> Result<Value, Error> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
     }
     result["workers"] = json!(workers);
+    if details {
+        result["questions"] = json!(crate::decisions::list(&tx, None)?);
+        let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title FROM jobs
+            WHERE state IN ('failed','needs_reconciliation','interrupted','rejected') OR (state='running' AND NOT ?1)
+            ORDER BY state='needs_reconciliation' OR state='running' DESC,id DESC")?;
+        let issues=stmt.query_map([live],|r|{
+            let prefix=if r.get::<_,Option<i64>>(1)?.is_some(){"x"}else{"t"};
+            let state:String=r.get(3)?;
+            Ok(json!({"id":format!("{prefix}{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(2)?,
+                "state":if state=="running"{"needs_reconciliation"}else{&state},"error":r.get::<_,Option<String>>(4)?,"title":r.get::<_,String>(5)?}))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        result["issues"] = json!(issues);
+    }
     Ok(result)
 }
 
 pub fn control(project: &Project, target: &str) -> Result<Value, Error> {
+    if !store::exists(project)? {
+        return Err(Error::new(
+            "not_running",
+            "Supervisor is not accepting commands",
+        ));
+    }
     let mut db = store::writer(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (state, owner): (String, Option<i64>) =
@@ -207,6 +230,9 @@ pub fn run(project: &Project) -> Result<(), Error> {
     if background {
         nix::unistd::setsid()
             .map_err(|_| Error::new("detach_failed", "Cannot detach supervisor"))?;
+    }
+    if !store::exists(project)? {
+        store::ensure_queue(project)?;
     }
     let mut db = store::writer(project)?;
     let mut lock = File::options()

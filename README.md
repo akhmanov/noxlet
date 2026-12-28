@@ -36,7 +36,9 @@ noxlet worker list
 
 Expect `author` and `editor` in the [starter team](examples/team/noxlet.yaml). An `unresolved` model is normal offline. The receipt and `task list` should both show `t1` queued for `author`. `status` should show a stopped supervisor and `worker list` should say `No active workers.` Queuing a task does not run it.
 
-Continue in this shell for the next example. For a permanent project, use a shell with `noxlet` on `PATH` and no demo `NOXLET_HOME`. [Define your own team](docs/cli.md#start-your-own-team) or run `noxlet init` in an empty directory for the starter. The checkout already has its own team.
+Continue in this shell for the next example. For a permanent project, use a shell with `noxlet` on `PATH` and no demo `NOXLET_HOME`. [Define your own team](docs/cli.md#start-your-own-team) or run `noxlet init` in an empty directory for the starter.
+
+**Already have `noxlet.yaml`?** Skip `init`. Run `noxlet team` and `noxlet status` anywhere under the project root. Inspection shows an empty, stopped queue without creating a database. Your first submission creates the queue. Use `--verbose` for details or `--json` for scripts.
 
 **Breaking change (schema 16):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
 
@@ -92,6 +94,8 @@ The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/te
 
 ```sh
 just run config validate
+just run team
+just run status
 just run team show reviewer
 just run team --json
 ```

@@ -1,5 +1,5 @@
 use crate::{Error, events::append, jobs::Claim, project::Project, store, team::Team};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -28,37 +28,35 @@ pub fn new_thread(project: &Project, title: &str, members: &[String]) -> Result<
     if title.trim().is_empty() || title.len() > 512 || title.contains(char::is_control) {
         return Err(invalid("Invalid thread title"));
     }
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let id = create(&tx, title)?;
-    for member in members {
-        project.team.step(member)?;
-        join(&tx, id, member)?;
-    }
-    append(&tx, "thread.created", json!({"thread":format!("th{id}")}))?;
-    tx.commit()?;
-    Ok(json!({"id":format!("th{id}"),"title":title}))
+    store::write(project, |tx| {
+        let id = create(tx, title)?;
+        for member in members {
+            project.team.step(member)?;
+            join(tx, id, member)?;
+        }
+        append(tx, "thread.created", json!({"thread":format!("th{id}")}))?;
+        Ok(json!({"id":format!("th{id}"),"title":title}))
+    })
 }
 pub fn subscribe(project: &Project, id: &str, member: &str, enabled: bool) -> Result<Value, Error> {
     if enabled {
         project.team.step(member)?;
     }
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let thread = thread_id(&tx, id)?;
-    if enabled {
-        join(&tx, thread, member)?;
-    }
-    let value = json!({"thread":id,"member":member,"subscribed":enabled});
-    if tx.execute(
+    store::write(project, |tx| {
+        let thread = thread_id(tx, id)?;
+        if enabled {
+            join(tx, thread, member)?;
+        }
+        let value = json!({"thread":id,"member":member,"subscribed":enabled});
+        if tx.execute(
         "UPDATE participants SET subscribed=?3 WHERE thread=?1 AND member=?2 AND subscribed<>?3",
         params![thread, member, enabled],
     )? == 1
     {
-        append(&tx, "thread.subscription", value.clone())?;
+        append(tx, "thread.subscription", value.clone())?;
     }
-    tx.commit()?;
-    Ok(value)
+        Ok(value)
+    })
 }
 pub fn list(db: &Connection) -> Result<Value, Error> {
     let mut s=db.prepare("SELECT id,title,(SELECT count(*) FROM posts WHERE thread=threads.id) FROM threads ORDER BY id")?;
@@ -143,75 +141,75 @@ pub fn send(
     ask: bool,
     key: Option<&str>,
 ) -> Result<Value, Error> {
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let fingerprint = crate::decisions::revision(&json!([thread, task, to, text, ask]).to_string());
-    if let Some(key) = key {
-        if key.is_empty() || key.len() > 128 || key.contains(char::is_control) {
-            return Err(invalid("Invalid message key"));
-        }
-        if let Some((id, hash)) = tx
-            .query_row(
-                "SELECT id,request_hash FROM posts WHERE request_key=?1",
-                [format!("operator:{key}")],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?
-        {
-            if hash != fingerprint {
-                return Err(Error::new(
-                    "message_conflict",
-                    "Key already used for a different message",
-                ));
+    store::write(project, |tx| {
+        let fingerprint =
+            crate::decisions::revision(&json!([thread, task, to, text, ask]).to_string());
+        if let Some(key) = key {
+            if key.is_empty() || key.len() > 128 || key.contains(char::is_control) {
+                return Err(invalid("Invalid message key"));
             }
-            return receipt(&tx, id);
+            if let Some((id, hash)) = tx
+                .query_row(
+                    "SELECT id,request_hash FROM posts WHERE request_key=?1",
+                    [format!("operator:{key}")],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+            {
+                if hash != fingerprint {
+                    return Err(Error::new(
+                        "message_conflict",
+                        "Key already used for a different message",
+                    ));
+                }
+                return receipt(tx, id);
+            }
         }
-    }
-    let mut note = None;
-    let th = if let Some(id) = task {
-        let (th, title, scope): (i64, String, i64) = tx
-            .query_row(
-                "SELECT thread,title,id FROM jobs WHERE delivery IS NULL AND 't'||id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(|| invalid("Unknown task"))?;
-        note = Some((scope, crate::decisions::revision(&title)));
-        th
-    } else if let Some(id) = thread {
-        thread_id(&tx, id)?
-    } else {
-        tx.execute(
-            "INSERT OR IGNORE INTO threads(title,general) VALUES('General',1)",
-            [],
-        )?;
-        tx.query_row("SELECT id FROM threads WHERE general=1", [], |r| r.get(0))?
-    };
-    let mut targets = to.iter().cloned().collect::<BTreeSet<_>>();
-    if targets.is_empty() && (ask || (thread.is_none() && task.is_none())) {
-        targets.insert(project.team.recipient(None)?.name);
-    }
-    let msg = Post {
-        thread: th,
-        text,
-        ask,
-        targets,
-        note,
-    };
-    let result = post(&tx, &project.team, None, msg)?;
-    if let Some(key) = key {
-        tx.execute(
-            "UPDATE posts SET request_key=?1,request_hash=?2 WHERE 'm'||id=?3",
-            params![
-                format!("operator:{key}"),
-                fingerprint,
-                result["id"].as_str()
-            ],
-        )?;
-    }
-    tx.commit()?;
-    Ok(result)
+        let mut note = None;
+        let th = if let Some(id) = task {
+            let (th, title, scope): (i64, String, i64) = tx
+                .query_row(
+                    "SELECT thread,title,id FROM jobs WHERE delivery IS NULL AND 't'||id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| invalid("Unknown task"))?;
+            note = Some((scope, crate::decisions::revision(&title)));
+            th
+        } else if let Some(id) = thread {
+            thread_id(tx, id)?
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO threads(title,general) VALUES('General',1)",
+                [],
+            )?;
+            tx.query_row("SELECT id FROM threads WHERE general=1", [], |r| r.get(0))?
+        };
+        let mut targets = to.iter().cloned().collect::<BTreeSet<_>>();
+        if targets.is_empty() && (ask || (thread.is_none() && task.is_none())) {
+            targets.insert(project.team.recipient(None)?.name);
+        }
+        let msg = Post {
+            thread: th,
+            text,
+            ask,
+            targets,
+            note,
+        };
+        let result = post(tx, &project.team, None, msg)?;
+        if let Some(key) = key {
+            tx.execute(
+                "UPDATE posts SET request_key=?1,request_hash=?2 WHERE 'm'||id=?3",
+                params![
+                    format!("operator:{key}"),
+                    fingerprint,
+                    result["id"].as_str()
+                ],
+            )?;
+        }
+        Ok(result)
+    })
 }
 
 fn receipt(db: &Connection, id: i64) -> Result<Value, Error> {

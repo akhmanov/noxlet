@@ -1,10 +1,8 @@
-use std::collections::HashMap;
-
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::{
-    Error, conversation, decisions, events, operator, project::Project, store, supervisor,
+    Error, conversation, decisions, events, operator, project::Project, store, supervisor, ui::Ui,
 };
 
 #[derive(Parser)]
@@ -12,12 +10,15 @@ use crate::{
     version,
     about,
     arg_required_else_help = true,
-    after_help = "First steps: noxlet init → noxlet team → noxlet task \"Your assignment\" → noxlet task list\nMessages: noxlet \"Hello\" or noxlet @member \"Hello\". Use send for text matching a command.\nWork stays queued until you configure a worker and run noxlet start."
+    after_help = "New project: noxlet init creates a starter team. Skip it if you have noxlet.yaml.\nFirst steps: noxlet team → noxlet task \"Your assignment\" → noxlet status\nMessages: noxlet \"Hello\" or noxlet @member \"Hello\". Use send for text matching a command.\nWork stays queued until you configure a worker and run noxlet start."
 )]
 pub struct Cli {
     /// Print machine-readable results and errors.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Include technical details, sources and attempt information in human output.
+    #[arg(long, global = true)]
+    pub verbose: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -213,14 +214,6 @@ enum Worker {
 }
 
 impl Cli {
-    fn print(&self, value: serde_json::Value) {
-        if self.json {
-            println!("{value}");
-        } else {
-            println!("{value:#}");
-        }
-    }
-
     pub fn run(&self) -> Result<(), Error> {
         if let Some(context) = std::env::var_os("NOXLET_CALLER") {
             use crate::collaboration::{Request, call};
@@ -308,100 +301,48 @@ impl Cli {
             | Command::Decision { .. } => Project::discover(false)?,
             _ => Project::discover(true)?,
         };
+        let ui = Ui::new(self.verbose);
+        let show = |value: &serde_json::Value, render: &dyn Fn(&serde_json::Value)| {
+            if self.json {
+                println!("{value}");
+            } else {
+                render(value);
+            }
+        };
         match &self.command {
             Command::Team { action } => {
                 let effective = operator::effective(&project)?;
-                let members = effective["team"].as_object().unwrap();
-                let selected = match action {
-                    Some(TeamAction::Show { id }) => Some(members.get(id).ok_or_else(|| {
+                if let Some(TeamAction::Show { id }) = action {
+                    let member = effective["team"].get(id).ok_or_else(|| {
                         Error::new("unknown_member", format!("Unknown member {id}"))
-                    })?),
-                    None => None,
-                };
-                if self.json {
-                    if let Some(row) = selected {
-                        println!("{row}");
-                    } else {
-                        println!("{effective}");
-                    }
+                    })?;
+                    show(member, &|m| ui.member(m, self.verbose));
                 } else {
-                    if selected.is_none() {
-                        if let Some(id) = project.team.default_recipient() {
-                            println!("Default recipient: {id}");
-                        } else if members.is_empty() {
-                            println!("No members. Define a team in noxlet.yaml or .noxlet/team/.");
-                        } else {
-                            println!(
-                                "No default recipient. Use --to <MEMBER> or set default_member in noxlet.yaml."
-                            );
-                        }
-                    }
-                    for row in members
-                        .values()
-                        .filter(|r| selected.is_none_or(|s| r["id"] == s["id"]))
-                    {
-                        println!(
-                            "{}  {}  {}  {}  {}",
-                            row["id"].as_str().unwrap(),
-                            row["adapter"].as_str().unwrap(),
-                            row["model"].as_str().unwrap_or("unresolved"),
-                            row["effort"].as_str().unwrap_or("—"),
-                            row["source"].as_str().unwrap()
-                        );
-                        if selected.is_some() {
-                            println!("Sources: {}", row["origins"]);
-                            println!("Delegation: {}", row["permissions"]["delegate"]);
-                            println!("Communication: {}", row["permissions"]["communicate"]);
-                            if let Some(skills) = row["skills"].as_object() {
-                                for (name, skill) in skills {
-                                    println!("Skill {name}: {}", skill["source"].as_str().unwrap());
-                                }
-                            }
-                            println!("{}", row["instructions"].as_str().unwrap());
-                        }
-                    }
+                    show(&effective, &|v| ui.team(&project, v, false));
                 }
             }
             Command::Config {
                 action: Some(operator::Config::Validate),
             } => {
-                let effective = operator::effective(&project)?;
-                let count = effective["team"].as_object().unwrap().len();
-                if self.json {
-                    println!("{}", json!({"valid":true,"members":count}));
-                } else {
-                    println!("Valid configuration: {count} members");
-                }
+                let count = operator::effective(&project)?["team"]
+                    .as_object()
+                    .unwrap()
+                    .len();
+                show(&json!({"valid":true,"members":count}), &|_| {
+                    ui.receipt(&format!("Valid configuration: {count} members"))
+                });
             }
             Command::Config {
                 action: Some(operator::Config::Show { effective: true }),
             } => {
-                let value = operator::effective(&project)?;
-                if self.json {
-                    println!("{value}");
-                } else {
-                    println!("{value:#}");
-                }
+                show(&operator::effective(&project)?, &|v| {
+                    ui.team(&project, v, true)
+                });
             }
             Command::Config { action } => {
-                let result = operator::config(&project, action.as_ref())?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    println!(
-                        "Saved preferences (applied at startup; environment overrides take priority)"
-                    );
-                    println!(
-                        "Default  model: {}  workers: {}",
-                        result["model"].as_str().unwrap_or("—"),
-                        result["workers"]
-                            .as_u64()
-                            .map_or_else(|| "—".to_owned(), |v| v.to_string())
-                    );
-                    for (name, row) in result["members"].as_object().unwrap() {
-                        println!("{name}  model: {}", row["model"].as_str().unwrap_or("—"));
-                    }
-                }
+                show(&operator::config(&project, action.as_ref())?, &|v| {
+                    ui.preferences(v)
+                })
             }
             Command::Send(m) | Command::Ask(m) => {
                 let result = conversation::send(
@@ -413,16 +354,7 @@ impl Cli {
                     matches!(self.command, Command::Ask(_)),
                     m.key.as_deref(),
                 )?;
-                if self.json {
-                    self.print(result);
-                } else {
-                    println!(
-                        "{} · {} → {}",
-                        result["id"].as_str().unwrap(),
-                        result["thread"].as_str().unwrap(),
-                        result["recipients"]
-                    );
-                }
+                show(&result, &|v| ui.message(v));
             }
             Command::Thread {
                 action,
@@ -440,59 +372,7 @@ impl Cli {
                         conversation::subscribe(&project, id, member, false)?
                     }
                 };
-                if self.json {
-                    self.print(value);
-                } else if let Some(threads) = value["threads"].as_array() {
-                    if threads.is_empty() {
-                        println!("No threads.");
-                    }
-                    for row in threads {
-                        println!(
-                            "{}  {}  ({} messages)",
-                            row["id"].as_str().unwrap(),
-                            row["title"].as_str().unwrap(),
-                            row["messages"]
-                        );
-                    }
-                } else if let Some(title) = value["title"].as_str() {
-                    println!("{} · {title}", value["id"].as_str().unwrap());
-                    if let Some(messages) = value["messages"].as_array() {
-                        let deliveries = value["deliveries"].as_array().unwrap();
-                        let mut recipients = HashMap::<_, Vec<_>>::new();
-                        for delivery in deliveries {
-                            recipients
-                                .entry(delivery["message"].as_str().unwrap())
-                                .or_default()
-                                .push(delivery["member"].as_str().unwrap());
-                        }
-                        for m in messages {
-                            let id = m["id"].as_str().unwrap();
-                            let reply = m["reply_to"]
-                                .as_str()
-                                .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
-                            let addressed =
-                                recipients.get(id).map_or_else(String::new, |members| {
-                                    format!(" -> {}", members.join(", "))
-                                });
-                            println!(
-                                "{id} {}{reply}{addressed}: {}",
-                                m["sender"].as_str().unwrap(),
-                                m["text"].as_str().unwrap()
-                            );
-                        }
-                        for d in deliveries.iter().filter(|d| d["state"] != "done") {
-                            println!(
-                                "{} {}: {} {}",
-                                d["id"].as_str().unwrap(),
-                                d["member"].as_str().unwrap(),
-                                d["state"].as_str().unwrap(),
-                                d["error"].as_str().unwrap_or("")
-                            );
-                        }
-                    }
-                } else {
-                    self.print(value);
-                }
+                show(&value, &|v| ui.thread(v));
             }
             Command::Task {
                 action: None,
@@ -518,12 +398,11 @@ impl Cli {
                     options,
                 )?;
                 if self.json {
-                    self.print(json!(task));
+                    println!("{}", json!(task));
                 } else {
-                    println!(
-                        "{} · {} → {} [{}]: {}",
-                        task.id, task.thread, task.assignment.name, task.state, task.title
-                    );
+                    let stopped =
+                        supervisor::status(&project).is_ok_and(|s| s["supervisor"] == "stopped");
+                    ui.queued(&task, stopped);
                 }
             }
             Command::Task {
@@ -533,257 +412,124 @@ impl Cli {
                 TaskAction::List => {
                     let tasks = supervisor::backlog(&project)?;
                     if self.json {
-                        self.print(json!({"project_id":project.id,"tasks":tasks}));
-                    } else if tasks.is_empty() {
-                        println!("No tasks.");
+                        println!("{}", json!({"project_id":project.id,"tasks":tasks}));
                     } else {
-                        for t in tasks {
-                            println!("{}  {}  {}  {}", t.id, t.state, t.assignment.name, t.title);
-                            if !t.blocked_by.is_empty() {
-                                println!("  Blocked by: {}", t.blocked_by.join(", "));
-                            }
-                        }
+                        ui.tasks(&tasks);
                     }
                 }
                 TaskAction::Show { id } => {
-                    let task = supervisor::backlog(&project)?
-                        .into_iter()
+                    let tasks = supervisor::backlog(&project)?;
+                    let task = tasks
+                        .iter()
                         .find(|t| t.id == *id)
                         .ok_or_else(|| Error::new("unknown_task", "Unknown task"))?;
                     if self.json {
-                        self.print(json!(task));
+                        println!("{}", json!(task));
                     } else {
-                        println!(
-                            "{} · {} → {} [{}]: {}",
-                            task.id, task.thread, task.assignment.name, task.state, task.title
+                        let db = store::reader(&project)?;
+                        ui.task(
+                            task,
+                            &tasks,
+                            &decisions::records(&db, Some(id), None)?,
+                            &decisions::list(&db, None)?,
                         );
-                        println!("Generation: {}", task.generation);
-                        if let Some(parent) = task.parent {
-                            println!("Parent: {parent}");
-                        }
-                        if !task.blocked_by.is_empty() {
-                            println!("Blocked by: {}", task.blocked_by.join(", "));
-                        }
-                        if let Some(detail) = task.error.or(task.evidence) {
-                            println!("{detail}");
-                        }
                     }
                 }
-                TaskAction::Unschedule { id } => self.print(store::unschedule(&project, id)?),
-                TaskAction::Retry { id } => self.print(store::recover(&project, id, None, false)?),
+                TaskAction::Unschedule { id } => show(&store::unschedule(&project, id)?, &|_| {
+                    ui.receipt(&format!("Cancelled future repetitions of {id}"))
+                }),
+                TaskAction::Retry { id } => {
+                    show(&store::recover(&project, id, None, false)?, &|_| {
+                        ui.receipt(&format!("Queued {id} for retry"))
+                    })
+                }
                 TaskAction::Reconcile {
                     id,
                     generation,
                     confirm_stopped,
-                } => self.print(store::recover(
-                    &project,
-                    id,
-                    Some(*generation),
-                    *confirm_stopped,
-                )?),
+                } => show(
+                    &store::recover(&project, id, Some(*generation), *confirm_stopped)?,
+                    &|_| ui.receipt(&format!("Marked {id} generation {generation} interrupted")),
+                ),
             },
-            Command::Decision {
-                action:
-                    Some(Decision::Add {
-                        title,
-                        reason,
-                        alternative,
-                        task,
-                        thread,
-                        supersedes,
-                    }),
-            } => {
-                let record = decisions::Record {
-                    title: title.clone(),
-                    reason: reason.clone(),
-                    alternatives: alternative.clone(),
-                };
-                let result = decisions::add(
-                    &project,
-                    &record,
-                    task.as_deref(),
-                    thread.as_deref(),
-                    supersedes.as_deref(),
-                )?;
-                if self.json {
-                    self.print(result);
-                } else {
-                    println!("{} · {title}", result["id"].as_str().unwrap());
-                }
-            }
-            Command::Decision {
-                action: Some(Decision::List { task }),
-            } => {
-                let rows = decisions::records(&store::reader(&project)?, task.as_deref(), None)?;
-                if self.json {
-                    self.print(json!({"records":rows}));
-                } else if rows.is_empty() {
-                    println!("No records.");
-                } else {
-                    for r in rows {
-                        println!(
-                            "{}  {}  {}",
-                            r["id"].as_str().unwrap(),
-                            r["author"].as_str().unwrap(),
-                            r["title"].as_str().unwrap()
-                        );
-                        if let Some(id) = r["superseded_by"].as_str() {
-                            println!("  Superseded by {id}");
-                        }
+            Command::Decision { action } => match action {
+                None => {
+                    let pending = decisions::list(&store::reader(&project)?, None)?;
+                    if self.json {
+                        println!("{}", json!({"project_id":project.id,"decisions":pending}));
+                    } else {
+                        ui.questions(&pending);
                     }
                 }
-            }
-            Command::Report => {
-                let report = store::report(&project)?;
-                if self.json {
-                    println!("{report}");
-                } else {
-                    let attention = report["attention"].as_array().unwrap();
-                    let tasks = report["tasks"].as_array().unwrap();
-                    let requests = report["requests"].as_array().unwrap();
-                    if tasks.is_empty() && attention.is_empty() && requests.is_empty() {
-                        println!("No tasks or worker runs to report.");
-                    }
-                    for item in attention {
-                        let generation = item["generation"]
-                            .as_i64()
-                            .map_or_else(String::new, |g| format!(" #{g}"));
-                        let reason = item["error"]
-                            .as_str()
-                            .map_or_else(String::new, |e| format!(" ({e})"));
-                        println!(
-                            "Attention {}: {}{generation} {} {}{reason}",
-                            item["root"].as_str().unwrap(),
-                            item["job"].as_str().unwrap(),
-                            item["member"].as_str().unwrap(),
-                            item["state"].as_str().unwrap()
-                        );
-                    }
-                    for task in tasks {
-                        println!(
-                            "{}  {}  {}",
-                            task["id"].as_str().unwrap(),
-                            task["state"].as_str().unwrap(),
-                            task["title"].as_str().unwrap()
-                        );
-                        for key in ["parent", "thread", "member", "result", "error"] {
-                            if let Some(value) = task[key].as_str() {
-                                println!("  {key}: {value}");
-                            }
-                        }
-                    }
-                    for usage in requests.iter().chain(report["usage"].as_array().unwrap()) {
-                        let number = |key: &str| {
-                            if !usage[key].is_null() {
-                                usage[key].to_string()
-                            } else if usage["known"][key].is_null() {
-                                "unknown".to_owned()
-                            } else {
-                                format!(
-                                    "{} known ({}/{})",
-                                    usage["known"][key], usage["measured_runs"][key], usage["runs"]
-                                )
-                            }
-                        };
-                        let label = if let Some(root) = usage["root"].as_str() {
-                            format!("Request {root}")
-                        } else {
-                            let effort = usage["effort"]
-                                .as_str()
-                                .map_or_else(String::new, |e| format!("#{e}"));
-                            format!(
-                                "{} ({} {}{effort})",
-                                usage["member"].as_str().unwrap(),
-                                usage["adapter"].as_str().unwrap(),
-                                usage["model"].as_str().unwrap()
-                            )
-                        };
-                        println!(
-                            "{label}  runs: {}, {} ms, steps: {}, tools: {}, tokens in/out: {}/{}, cache read/write: {}/{}, reported cost: {}",
-                            usage["runs"],
-                            number("elapsed_ms"),
-                            number("steps"),
-                            number("tool_calls"),
-                            number("input_tokens"),
-                            number("output_tokens"),
-                            number("cache_read_tokens"),
-                            number("cache_write_tokens"),
-                            number("cost")
-                        );
+                Some(Decision::Add {
+                    title,
+                    reason,
+                    alternative,
+                    task,
+                    thread,
+                    supersedes,
+                }) => {
+                    let record = decisions::Record {
+                        title: title.clone(),
+                        reason: reason.clone(),
+                        alternatives: alternative.clone(),
+                    };
+                    let result = decisions::add(
+                        &project,
+                        &record,
+                        task.as_deref(),
+                        thread.as_deref(),
+                        supersedes.as_deref(),
+                    )?;
+                    show(&result, &|v| {
+                        ui.receipt(&format!("Recorded {} · {title}", v["id"].as_str().unwrap()))
+                    });
+                }
+                Some(Decision::List { task }) => {
+                    let records =
+                        decisions::records(&store::reader(&project)?, task.as_deref(), None)?;
+                    if self.json {
+                        println!("{}", json!({"records":records}));
+                    } else {
+                        ui.records(&records);
                     }
                 }
-            }
-            Command::Decision {
-                action: Some(Decision::Discuss { id, comment }),
-            } => {
-                let result = decisions::discuss(&project, id, comment)?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    println!("Added comment to {id}. Decision still pending.");
+                Some(Decision::Discuss { id, comment }) => {
+                    show(&decisions::discuss(&project, id, comment)?, &|_| {
+                        ui.receipt(&format!("Added comment to {id}. Decision still pending."))
+                    })
                 }
-            }
+                Some(Decision::Show { id }) => {
+                    let db = store::reader(&project)?;
+                    if id.starts_with('r') {
+                        show(&decisions::record_show(&db, id)?, &|r| ui.record(r));
+                    } else {
+                        show(&decisions::show(&db, id)?, &|d| ui.question(d, true));
+                    }
+                }
+                Some(Decision::Answer { id, answer }) => {
+                    show(&decisions::answer(&project, id, answer)?, &|_| {
+                        ui.receipt(&format!("Resolved {id}."))
+                    })
+                }
+                Some(Decision::Subscribe { after }) => {
+                    return events::log(
+                        &project,
+                        *after,
+                        true,
+                        self.json,
+                        true,
+                        &events::Filter::default(),
+                        &ui,
+                    );
+                }
+            },
+            Command::Report => show(&store::report(&project)?, &|v| ui.report(v)),
             Command::Log {
                 after,
                 follow,
                 filter,
-            } => {
-                return events::log(&project, *after, false, self.json, *follow, filter);
-            }
-            Command::Decision {
-                action: Some(Decision::Subscribe { after }),
-            } => {
-                return events::log(
-                    &project,
-                    *after,
-                    true,
-                    self.json,
-                    true,
-                    &events::Filter::default(),
-                );
-            }
-            Command::Decision { action: None } => {
-                let pending = decisions::list(&store::reader(&project)?, None)?;
-                if self.json {
-                    println!("{}", json!({"project_id":project.id,"decisions":pending}));
-                } else if pending.is_empty() {
-                    println!("No pending decisions.");
-                } else {
-                    for d in pending {
-                        println!(
-                            "{} ({}) {}",
-                            d["id"].as_str().unwrap(),
-                            d["task_id"].as_str().unwrap(),
-                            d["question"].as_str().unwrap()
-                        );
-                    }
-                }
-            }
-            Command::Decision {
-                action: Some(Decision::Show { id }),
-            } => {
-                let db = store::reader(&project)?;
-                let d = if id.starts_with('r') {
-                    decisions::record_show(&db, id)?
-                } else {
-                    decisions::show(&db, id)?
-                };
-                if self.json {
-                    println!("{d}");
-                } else {
-                    println!("{d:#}");
-                }
-            }
-            Command::Decision {
-                action: Some(Decision::Answer { id, answer }),
-            } => {
-                let d = decisions::answer(&project, id, answer)?;
-                if self.json {
-                    println!("{d}");
-                } else {
-                    println!("Resolved {id}.");
-                }
-            }
+            } => return events::log(&project, *after, false, self.json, *follow, filter, &ui),
             Command::Start { foreground: true } => {
                 supervisor::run(&project)?;
                 if self.json && std::env::var_os("NOXLET_BACKGROUND_CHILD").is_none() {
@@ -800,81 +546,42 @@ impl Cli {
                     Command::Resume => supervisor::control(&project, "running")?,
                     _ => supervisor::control(&project, "stopping")?,
                 };
-                if self.json {
-                    println!("{state}");
-                } else {
-                    println!("Supervisor: {}", state["supervisor"].as_str().unwrap());
-                }
+                show(&state, &|s| {
+                    ui.receipt(&format!(
+                        "Supervisor: {}",
+                        s["supervisor"].as_str().unwrap()
+                    ))
+                });
             }
             Command::Init => {
                 store::initialize(&project)?;
-                if self.json {
-                    println!("{}", json!({"project_id": project.id}));
-                } else {
-                    println!("Initialized project {}", project.id);
-                    println!("Edit noxlet.yaml, then run `noxlet team` to inspect the team.");
-                }
+                show(&json!({"project_id":project.id}), &|_| {
+                    ui.initialized(&project)
+                });
             }
             Command::Status => {
-                let state = supervisor::status(&project)?;
+                let state = supervisor::snapshot(&project, !self.json)?;
                 if self.json {
                     println!("{state}");
                 } else {
-                    println!(
-                        "Project: {}\nSupervisor: {}\nTasks: {}\nPending decisions: {}\nWorkers: {}",
-                        project.id,
-                        state["supervisor"].as_str().unwrap(),
-                        counts(&state["tasks"]),
-                        state["pending_decisions"],
-                        state["workers"].as_array().unwrap().len()
-                    );
-                    if let Some(route) = state["blocked_route"].as_str() {
-                        println!("Exhausted route: {route}");
-                        if let Some(deadline) = state["retry_at"].as_i64() {
-                            println!("Retry at: {deadline} (Unix seconds)");
-                        }
-                    }
-                    println!("Profile: {}", state["profile"].as_str().unwrap());
-                    println!("Deliveries: {}", counts(&state["deliveries"]));
+                    let config = Project::discover(true)
+                        .and_then(|p| operator::effective(&p))
+                        .ok();
+                    ui.status(&project, &state, config.as_ref());
                 }
             }
             Command::Worker(Worker::List) => {
                 let state = supervisor::status(&project)?;
-                let workers = state["workers"].as_array().unwrap();
                 if self.json {
-                    println!("{}", json!({"project_id": project.id, "workers": workers}));
-                } else if workers.is_empty() {
-                    println!("No active workers.");
+                    println!(
+                        "{}",
+                        json!({"project_id":project.id,"workers":state["workers"]})
+                    );
                 } else {
-                    for worker in workers {
-                        println!(
-                            "{} {} attempt {} (PID {})  {}  {}",
-                            worker["member"].as_str().unwrap(),
-                            worker["task_id"].as_str().unwrap(),
-                            worker["generation"],
-                            worker["pid"],
-                            worker["model"].as_str().unwrap_or_default(),
-                            worker["title"].as_str().unwrap_or_default()
-                        );
-                    }
+                    ui.workers(state["workers"].as_array().unwrap());
                 }
             }
         }
         Ok(())
-    }
-}
-
-fn counts(value: &serde_json::Value) -> String {
-    let active = value
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(_, count)| **count != 0)
-        .map(|(state, count)| format!("{count} {state}"))
-        .collect::<Vec<_>>();
-    if active.is_empty() {
-        "none".into()
-    } else {
-        active.join(", ")
     }
 }

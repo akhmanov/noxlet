@@ -10,7 +10,8 @@ The [collaboration design](openspec/changes/enable-member-collaboration/design.m
 
 - `project.rs` discovers the nearest `noxlet.yaml` and derives the state directory from the canonical root. `team.rs` resolves profiles, Markdown and inline members. `operator.rs` stores local route preferences.
 - `team.rs` combines user, project and local execution settings. `skills.rs` reads catalog metadata, validates names and activates an explicitly requested skill at intake. Project tools remain subject to the separate operator grant. State-only commands such as `status` and `stop` resolve project identity without parsing mutable team or skill files.
-- `store.rs` initializes only an empty SQLite database from `schema.sql`. Readers and writers require the current version. Initialization and stopped recovery take the supervisor lock. An incompatible database stays in place.
+- `store.rs` reads absent state through a query-only in-memory schema. First writes stage the schema and transaction in a private file and publish without replacing an existing queue. A losing writer applies its database-only operation to the winner. `start` prepares state before taking ownership; explicit `init` and stopped recovery take the supervisor lock first. An incompatible database stays in place.
+- `ui.rs` renders operator output. `cli.rs` preserves machine responses and the member protocol; event streams keep their own cursor and flush rules.
 - Commit transitions and their events together. Never hold a transaction over a worker call or a stream write. `events.rs` orders notifications by project-local sequence. Clients resume after the last processed sequence and deduplicate by project and sequence.
 
 ## From instruction to result

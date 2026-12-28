@@ -10,6 +10,103 @@ use serde_json::Value;
 
 const WAIT: Duration = Duration::from_secs(8);
 
+#[test]
+fn first_supervisor_and_intake_share_one_queue_and_shutdown_survives_bad_marker() {
+    let p = Project(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
+    let marker = p.0.path().join("noxlet.yaml");
+    fs::write(&marker, "team: {writer: {instructions: Draft}}").unwrap();
+    thread::scope(|s| {
+        let start = s.spawn(|| p.json(&["start"]));
+        assert_eq!(p.json(&["task", "first"])["id"], "t1");
+        assert_eq!(start.join().unwrap()["supervisor"], "running");
+    });
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert_eq!(p.json(&["status"])["tasks"]["done"], 1);
+    assert_eq!(p.json(&["stop"])["supervisor"], "stopped");
+    let report = p.json(&["report"]);
+    assert_eq!(report["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(report["tasks"][0]["result"], "checked");
+}
+
+#[test]
+fn follow_before_first_write_sees_the_first_event_without_bootstrapping() {
+    let p = Project(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
+    fs::write(
+        p.0.path().join("noxlet.yaml"),
+        "team: {writer: {instructions: Draft}}",
+    )
+    .unwrap();
+    let stream = p.stream(&["log", "--follow", "--after", "0"]);
+    assert!(matches!(
+        stream.lines.recv_timeout(Duration::from_millis(250)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(!p.0.path().join("state").exists());
+    p.json(&["task", "first"]);
+    let event = stream.next();
+    assert_eq!(event["sequence"], 1);
+    assert_eq!(event["type"], "task.queued");
+}
+
+#[test]
+fn human_views_keep_context_without_raw_json_or_terminal_escapes_in_pipes() {
+    let p = Project::new();
+    let show = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains(['\x1b', '{', '}']), "{text}");
+        text
+    };
+    let roster = show(&["team"]);
+    assert!(
+        roster.contains("Member")
+            && roster.contains("Model")
+            && roster.find("@sam") < roster.find("@kim"),
+        "{roster}"
+    );
+    assert!(!roster.contains("noxlet.yaml"));
+    assert!(show(&["team", "show", "sam", "--verbose"]).contains("First instructions"));
+    assert!(show(&["config", "show", "--effective"]).contains("sam"));
+    let receipt = show(&["task", "--require-approval", "Запуск проекта"]);
+    assert!(
+        receipt.contains("waiting") && !receipt.contains("Queued"),
+        "{receipt}"
+    );
+    for args in [&["status"][..], &["decision"], &["decision", "show", "d1"]] {
+        let text = show(args);
+        assert!(
+            text.contains("d1") && text.contains("t1") && text.contains("Approve"),
+            "{text}"
+        );
+    }
+    assert!(show(&["decision"]).contains("reject"));
+    assert!(show(&["status"]).contains("Запуск проекта"));
+    assert!(!show(&["report", "--verbose"]).contains("Attempts"));
+    p.json(&[
+        "decision",
+        "add",
+        "Use A",
+        "--task",
+        "t1",
+        "--reason",
+        "Fewer steps",
+    ]);
+    assert!(show(&["task", "show", "t1"]).contains("Use A"));
+    assert!(show(&["decision", "show", "r1"]).contains("Fewer steps"));
+    assert!(show(&["log"]).contains("decision.requested"));
+    assert!(show(&["--verbose", "@kim", "Hello"]).contains("@kim"));
+    assert_eq!(p.json(&["team", "--verbose"]), p.json(&["team"]));
+}
+
 struct Project(tempfile::TempDir);
 
 impl Project {

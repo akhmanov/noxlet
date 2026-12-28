@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -89,38 +89,36 @@ pub fn add(
     thread: Option<&str>,
     supersedes: Option<&str>,
 ) -> Result<Value, Error> {
-    let mut db = store::writer(p)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let conflict = || Error::new("decision_conflict", "Unknown task or superseded decision");
-    let (task, thread, old) = if let Some(id) = supersedes {
-        tx.query_row(
-            "SELECT task,thread,id FROM records a WHERE 'r'||id=?1
+    store::write(p, |tx| {
+        let conflict = || Error::new("decision_conflict", "Unknown task or superseded decision");
+        let (task, thread, old) = if let Some(id) = supersedes {
+            tx.query_row(
+                "SELECT task,thread,id FROM records a WHERE 'r'||id=?1
              AND NOT EXISTS(SELECT 1 FROM records WHERE supersedes=a.id)",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?
-        .ok_or_else(conflict)?
-    } else if let Some(id) = task {
-        tx.query_row(
-            "SELECT id,thread FROM jobs WHERE 't'||id=?1 AND delivery IS NULL",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, None)),
-        )
-        .optional()?
-        .ok_or_else(conflict)?
-    } else {
-        (
-            None,
-            thread
-                .map(|id| crate::conversation::thread_id(&tx, id))
-                .transpose()?,
-            None,
-        )
-    };
-    let result = insert(&tx, record, "operator", task, thread, old, None)?;
-    tx.commit()?;
-    Ok(result)
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(conflict)?
+        } else if let Some(id) = task {
+            tx.query_row(
+                "SELECT id,thread FROM jobs WHERE 't'||id=?1 AND delivery IS NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, None)),
+            )
+            .optional()?
+            .ok_or_else(conflict)?
+        } else {
+            (
+                None,
+                thread
+                    .map(|id| crate::conversation::thread_id(tx, id))
+                    .transpose()?,
+                None,
+            )
+        };
+        insert(tx, record, "operator", task, thread, old, None)
+    })
 }
 pub fn records(db: &Connection, task: Option<&str>, id: Option<&str>) -> Result<Vec<Value>, Error> {
     let mut stmt = db.prepare(
@@ -265,25 +263,24 @@ pub fn discuss(project: &Project, id: &str, comment: &str) -> Result<Value, Erro
             "Use a single line of up to 4096 bytes",
         ));
     }
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.execute(
-        "INSERT INTO discussions(decision,comment) SELECT id,?2 FROM decisions
+    store::write(project, |tx| {
+        if tx.execute(
+            "INSERT INTO discussions(decision,comment) SELECT id,?2 FROM decisions
         WHERE 'd'||id=?1 AND answer IS NULL AND NOT superseded",
-        [id, comment],
-    )? != 1
-    {
-        show(&tx, id)?;
-        return Err(Error::new("decision_conflict", "Discussion is closed"));
-    }
-    let result = show(&tx, id)?;
-    append(
-        &tx,
-        "decision.discussed",
-        json!({"decision_id":id,"comment_id":tx.last_insert_rowid(),"task_id":result["task_id"]}),
-    )?;
-    tx.commit()?;
-    Ok(result)
+            [id, comment],
+        )? != 1
+        {
+            show(tx, id)?;
+            return Err(Error::new("decision_conflict", "Discussion is closed"));
+        }
+        let result = show(tx, id)?;
+        append(
+            tx,
+            "decision.discussed",
+            json!({"decision_id":id,"comment_id":tx.last_insert_rowid(),"task_id":result["task_id"]}),
+        )?;
+        Ok(result)
+    })
 }
 
 pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error> {
@@ -293,17 +290,16 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
             "Expected a nonempty single-line answer",
         ));
     }
-    let mut db = store::writer(project)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let gate: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM decisions WHERE 'd'||id=?1 AND gate=1)",
-        [id],
-        |r| r.get(0),
-    )?;
-    if gate && !matches!(answer, "approve" | "reject") {
-        return Err(Error::new("invalid_answer", "Expected approve or reject"));
-    }
-    let task: Option<i64> = tx
+    store::write(project, |tx| {
+        let gate: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM decisions WHERE 'd'||id=?1 AND gate=1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if gate && !matches!(answer, "approve" | "reject") {
+            return Err(Error::new("invalid_answer", "Expected approve or reject"));
+        }
+        let task: Option<i64> = tx
         .query_row(
             "UPDATE decisions SET answer=?2 WHERE 'd'||id=?1 AND answer IS NULL AND NOT superseded
          AND EXISTS(SELECT 1 FROM jobs t WHERE t.id=decisions.task AND t.state='waiting'
@@ -313,30 +309,29 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
             |r| r.get(0),
         )
         .optional()?;
-    let Some(task) = task else {
-        show(&tx, id)?;
-        return Err(Error::new(
-            "decision_conflict",
-            "Decision already answered or no longer current",
-        ));
-    };
-    append(
-        &tx,
-        "decision.resolved",
-        json!({"task_id":format!("t{task}"),"decision_id":id}),
-    )?;
-    if gate && answer == "reject" {
-        tx.execute("UPDATE jobs SET state='rejected' WHERE id=?1", [task])?;
-        append(&tx, "task.rejected", json!({"task_id":format!("t{task}")}))?;
-    } else if tx.execute(
-        "UPDATE jobs SET state='queued' WHERE id=?1 AND NOT EXISTS(
+        let Some(task) = task else {
+            show(tx, id)?;
+            return Err(Error::new(
+                "decision_conflict",
+                "Decision already answered or no longer current",
+            ));
+        };
+        append(
+            tx,
+            "decision.resolved",
+            json!({"task_id":format!("t{task}"),"decision_id":id}),
+        )?;
+        if gate && answer == "reject" {
+            tx.execute("UPDATE jobs SET state='rejected' WHERE id=?1", [task])?;
+            append(tx, "task.rejected", json!({"task_id":format!("t{task}")}))?;
+        } else if tx.execute(
+            "UPDATE jobs SET state='queued' WHERE id=?1 AND NOT EXISTS(
             SELECT 1 FROM decisions WHERE task=?1 AND answer IS NULL AND NOT superseded)",
-        [task],
-    )? == 1
-    {
-        append(&tx, "task.queued", json!({"task_id":format!("t{task}")}))?;
-    }
-    let result = show(&tx, id)?;
-    tx.commit()?;
-    Ok(result)
+            [task],
+        )? == 1
+        {
+            append(tx, "task.queued", json!({"task_id":format!("t{task}")}))?;
+        }
+        show(tx, id)
+    })
 }
