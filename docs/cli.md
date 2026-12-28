@@ -209,15 +209,28 @@ Saved preferences apply on the next supervisor start. Member model overrides app
 
 ## Worker route
 
-Set these operator environment variables for `start`. In the trusted project root, for example:
+From the project root, with OpenCode v2 on `PATH`, set project trust and the starter's model. Replace `provider/model` with an available model ID. Copy the `project_id` value from `noxlet init --json` (safe to repeat while stopped) in place of `paste-project-id-here`.
 
 ```sh
 export NOXLET_TRUSTED_PROJECT="$(pwd -P)"
 export NOXLET_OPENCODE="$(command -v opencode)"
-export NOXLET_MODEL='provider/model'  # or save a default using noxlet config set --model
+export NOXLET_MODEL='provider/model'
+project_id='paste-project-id-here'
+worker_home="${NOXLET_HOME:-$HOME/.noxlet}/projects/$project_id/worker-home"
+mkdir -p "$worker_home"
 ```
 
-Trust is scoped to the canonical project root. Project configuration cannot opt into execution. The worker runs as your user, with a fixed PATH and `HOME` set to `<NOXLET_HOME>/projects/<project_id>/worker-home` (default state base: `~/.noxlet`). Provision that isolated home for the selected provider before dispatch. OpenCode does not inherit credentials from the launching shell. This is trusted local execution, not a sandbox. Keep task titles, answers and evidence free of secrets.
+The worker does not inherit your normal OpenCode login or shell credentials. For a custom provider, configure its endpoint and model in `"$worker_home/.config/opencode/opencode.json"` first. For a provider that requires login, connect it in the isolated home. The provider ID is the part before the first `/` in `NOXLET_MODEL`.
+
+```sh
+env -i HOME="$worker_home" PATH="$PATH" TERM="${TERM:-dumb}" \
+  "$NOXLET_OPENCODE" auth login --standalone "${NOXLET_MODEL%%/*}"
+noxlet team show author
+```
+
+`team show` verifies the selected route, not authentication. Return to the [first-result walkthrough](../README.md#supervise-a-trusted-project) to run the queued task. If `start` refuses missing trust or a missing model, correct the settings and run `start` again without adding another task. A failed worker attempt is different: restarting alone will not retry it.
+
+Trust is scoped to the canonical project root. Project configuration cannot opt into execution. The worker runs as your user, with a fixed PATH and `HOME` set to the isolated worker home. This is trusted local execution, not a sandbox. Keep task titles, answers and evidence free of secrets.
 
 Startup probes `--version` and `run --help` for OpenCode v2 with `--standalone`, `--model` and `--format json`. A fresh process receives the instruction and applicable question/answer pairs. A valid final result and successful process exit are both required. Defaults: one worker, up to three additional question rounds per task, five minutes per run, 1 MiB of JSON output. Raw output and stderr are not written to the event history. `status --json` includes the `adapters` map of executables and versions, fallback route, `profile`, `blocked_route` and `retry_at` (Unix seconds). Explicit exhaustion of a selected model route suspends project admission across restarts. A numeric `Retry-After` delay in an adapter error header reopens admission automatically at the deadline, rounded up. An early `resume` fails with `provider_backoff`. If the deadline is unknown, check capacity before `resume`. No failed task is automatically retried and no model is switched.
 

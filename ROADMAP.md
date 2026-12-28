@@ -6,12 +6,12 @@
 
 ## Now: use Noxlet for the next five assignments
 
-**Progress: 1 of 5 accepted.** The [first-use check](openspec/changes/verify-first-use/evidence.md) found two documentation issues and verified the corrected examples in a clean project. Next, have a specialist resolve a real maintenance issue and another independently verify the result.
+**Progress: 2 of 5 accepted.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) corrected the shutdown sequence and verified an actual answer. Next, resume a waiting assignment the following day and recover its decision history.
 
 | Assignment | How to judge the result |
 | --- | --- |
 | 1. Check first use — accepted | A new operator can initialize a project, inspect the team, queue and find a task using only the documented steps. |
-| 2. Resolve a real issue from use | Reproduce it first. Have a specialist fix it and another verify the result against the baseline. If no issue surfaced, use the next real maintenance task. |
+| 2. Resolve a real issue from use — accepted | A specialist fixes a reproduced issue and another verifies the result against the baseline. |
 | 3. Resume work the next day | Answer a pending question while stopped, restart and verify the right assignment continues once. Recover the reason for the earlier decision from the CLI. |
 | 4. Produce a non-code deliverable | Give a writer and editor supplied facts and a brief. Verify the final text against the facts and constraints without Git, OpenSpec or engineering instructions. |
 | 5. Compare coordination with direct assignment | Give both paths the same review brief and acceptance criteria. Compare missed issues, operator effort, time and usage. Count both executions. |

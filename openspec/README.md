@@ -6,7 +6,8 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
-| [verify-first-use](changes/verify-first-use/evidence.md) | First roadmap assignment: try the documented offline queue in a clean project. |
+| [verify-first-model-result](changes/verify-first-model-result/evidence.md) | Second roadmap assignment: obtain and verify a single model result before stopping. |
+| [verify-first-use](changes/verify-first-use/evidence.md) | Completed at `dfd10d6`: try the documented offline queue in a clean project. |
 | [explain-worker-usage-and-failures](changes/explain-worker-usage-and-failures/evidence.md) | Completed at `76179e0`: step and cache reporting, payload diagnostics and direct transport feasibility. |
 | [measure-adapter-overhead](changes/measure-adapter-overhead/evidence.md) | Completed at `68f32f5`: adapter controls, context selection and the cost of a known handoff. |
 | [observe-team-run-costs](changes/observe-team-run-costs/evidence.md) | Completed at `0c80ba0`: attempt history, partial usage and compact message handoffs. |

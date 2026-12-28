@@ -27,9 +27,9 @@ export PATH="$PWD/target/debug:$PATH" &&
 demo=$(mktemp -d "$PWD/target/noxlet-demo.XXXXXXXX") &&
 cd "$demo" &&
 export NOXLET_HOME="$demo/state" &&
-noxlet init &&
+noxlet init --json &&
 noxlet team &&
-noxlet task "Check whether the migration plan covers interrupted writes" &&
+noxlet task "Return just the sum of 18 and 19 as digits." &&
 noxlet task list &&
 noxlet status --json &&
 noxlet worker list
@@ -43,9 +43,34 @@ Continue in this shell for the next example. For a permanent project, open a fre
 
 State lives under `~/.noxlet/projects/<project_id>/` by default. Set `NOXLET_HOME` to override `~/.noxlet`; relative values resolve from the project root. The ID is derived from the canonical root path, so moving a project selects a different database. Repeating `init` at the same path keeps its queue.
 
+## Supervise a trusted project
+
+This optional step uses a real model. In the same disposable project, check that `noxlet task list` shows only `t1` queued and `noxlet status --json` shows no queued deliveries. `start` admits **all eligible work**. If you already tried the group example, use a fresh demo instead.
+
+Follow the [OpenCode setup](docs/cli.md#worker-route) using the `project_id` from `init --json`. Then run:
+
+```sh
+noxlet start && noxlet status --json
+noxlet task show t1 --json
+```
+
+`start` confirms supervisor readiness. While `t1` is `queued` or `running`, repeat **only** `noxlet task show t1 --json`. Check `noxlet status --json` if progress stalls.
+
+- `done`: verify `evidence` is `"37"`. A different answer means the check failed even though the worker finished. Inspect `noxlet report` before submitting more work.
+- `waiting`: run `noxlet decision`, inspect the question with `noxlet decision show d1` (use the actual ID), then `noxlet decision answer d1 "your answer"` and check `t1` again.
+- `failed`, `interrupted` or `needs_reconciliation`: inspect `noxlet report` and follow [recovery](docs/cli.md#retry-and-reconciliation) before retrying.
+
+Once the task has finished, stop the supervisor and confirm there are no active workers. Stopping while a worker is still running can interrupt it.
+
+```sh
+noxlet stop
+noxlet status
+noxlet worker list
+```
+
 ## Manage one team
 
-Continue from the offline queue above. The first two tasks each create a discussion, so `Newsletter` is `th3` in this example. In an existing project, substitute the ID printed by `noxlet thread`.
+Try this optional offline example with the supervisor stopped. The starter task and the welcome task each create a discussion, so `Newsletter` is `th3` in this example. In an existing project, substitute the ID printed by `noxlet thread`.
 
 ```sh
 noxlet team show author
@@ -58,7 +83,7 @@ noxlet task --thread th3 --to author "Draft the newsletter."
 noxlet task list
 ```
 
-These commands work offline. After configuring the [worker route](docs/cli.md#worker-route), start the supervisor. See [YAML teams](docs/cli.md#yaml-teams) for profiles, Markdown definitions and [member conversations](docs/cli.md#conversations).
+See [YAML teams](docs/cli.md#yaml-teams) for profiles and Markdown definitions, and [member conversations](docs/cli.md#conversations) for more examples.
 
 ## Inspect Noxlet's own team
 
@@ -74,22 +99,7 @@ In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. 
 
 Choose your own models in `noxlet.local.yaml` or a user profile. See [portable configuration and skills](docs/cli.md#portable-configuration-and-skills) and [the isolated trial setup](ROADMAP.md#first-team-trial).
 
-## Supervise a trusted project
-
-`just test` exercises the full two-task walkthrough, including competing offline answers and restart, without invoking OpenCode. For an explicitly authorized real run, first configure the [isolated worker home and model](docs/cli.md#worker-route). From the project root:
-
-```sh
-noxlet start
-noxlet status
-noxlet decision
-noxlet stop
-# If d1 is pending, inspect and answer it while stopped:
-noxlet decision show d1
-noxlet decision answer d1 "Check the local migration only"
-noxlet start
-noxlet task list
-noxlet stop
-```
+## Follow ongoing work
 
 Use `noxlet log --follow --after 0 --json` in a second terminal to follow the history. A question frees the worker slot for independent work. Its answer requeues only the affected task. Completed work is not replayed. An ambiguous run blocks further dispatch for the project and is reported as `needs_reconciliation`.
 
