@@ -14,6 +14,7 @@ pub struct Project {
     pub team: Team,
     pub root: PathBuf,
     pub id: String,
+    pub home: PathBuf,
     pub state: PathBuf,
 }
 
@@ -64,6 +65,7 @@ impl Project {
             team: Team::default(),
             root: root.into(),
             state: home.join("projects").join(&id),
+            home: home.clone(),
             id,
         };
         // A broken definition must not prevent inspection or shutdown of existing state.

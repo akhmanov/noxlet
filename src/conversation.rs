@@ -110,6 +110,87 @@ fn read_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "reply_to":r.get::<_,Option<i64>>(4)?.map(|n|format!("m{n}"))
     }))
 }
+
+// Re-read committed state, including replies that arrived before the first read.
+// Never keep a read transaction open while waiting for the supervisor.
+pub fn wait(project: &Project, id: &str, immediate: bool) -> Result<Value, Error> {
+    use std::time::{Duration, Instant};
+    let unknown = || {
+        Error::new(
+            "unknown_question",
+            "Expected an operator question ID such as m1. Run noxlet thread list.",
+        )
+    };
+    let number = id
+        .strip_prefix('m')
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0 && format!("m{n}") == id)
+        .ok_or_else(unknown)?;
+    let db = store::reader(project)?;
+    let mut query = db.prepare(
+        "SELECT j.id,j.state,j.error,s.state,s.owner,s.blocked_route IS NOT NULL,p.thread
+         FROM posts p JOIN jobs j ON j.delivery=p.id CROSS JOIN supervisor s
+         WHERE p.id=?1 AND p.kind='question' AND p.origin IS NULL",
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let (job, mut state, error, mut supervisor, owner, blocked, thread) = query
+            .query_row([number], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })
+            .optional()?
+            .ok_or_else(unknown)?;
+        if !crate::supervisor::occupied(project, owner)? {
+            supervisor = "stopped".into();
+            if state == "running" {
+                state = "needs_reconciliation".into();
+            }
+        }
+        if !immediate
+            && (state == "running" || (state == "queued" && supervisor == "running" && !blocked))
+        {
+            if Instant::now() >= deadline {
+                return Err(Error::new(
+                    "wait_timeout",
+                    format!(
+                        "Still waiting for {id}. Continue with noxlet wait {id} or inspect noxlet thread show th{thread}."
+                    ),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if !immediate && !matches!(state.as_str(), "queued" | "waiting" | "done") {
+            return Err(Error::new(
+                "delivery_failed",
+                format!(
+                    "Question {id} · x{job}: {state} ({}). Inspect noxlet thread show th{thread} and noxlet status.",
+                    error.as_deref().unwrap_or("no result")
+                ),
+            ));
+        }
+        let mut result = receipt(&db, number)?;
+        result["state"] = json!(state);
+        result["supervisor"] = json!(supervisor);
+        result["blocked"] = json!(blocked);
+        if state == "done" {
+            result["reply"] = db.query_row(
+                "SELECT id,sender,kind,body,reply_to FROM posts WHERE origin=?1 AND reply_to=?2",
+                params![job, number],
+                read_message,
+            )?;
+        }
+        return Ok(result);
+    }
+}
 pub fn history(
     db: &Connection,
     thread: i64,

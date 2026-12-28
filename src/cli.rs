@@ -2,7 +2,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::{
-    Error, conversation, decisions, events, operator, project::Project, store, supervisor, ui::Ui,
+    Error, conversation, decisions, events, onboarding, operator, project::Project, store,
+    supervisor, ui::Ui,
 };
 
 #[derive(Parser)]
@@ -10,7 +11,7 @@ use crate::{
     version,
     about,
     arg_required_else_help = true,
-    after_help = "New project: noxlet init creates a starter team. Skip it if you have noxlet.yaml.\nFirst steps: noxlet team → noxlet task \"Your assignment\" → noxlet status\nMessages: noxlet \"Hello\" or noxlet @member \"Hello\". Use send for text matching a command.\nWork stays queued until you configure a worker and run noxlet start."
+    after_help = "New project: noxlet init creates a starter team. Skip it if you have noxlet.yaml.\nIn a terminal: noxlet doctor → noxlet setup → noxlet start → noxlet ask \"1+1=?\"\nWithout prompts: noxlet setup --model provider/model → review the project → noxlet trust → noxlet start\nMessages: noxlet \"Hello\" or noxlet @member \"Hello\". Use send for text matching a command.\nWork stays queued until you configure a worker and run noxlet start."
 )]
 pub struct Cli {
     /// Print machine-readable results and errors.
@@ -29,6 +30,18 @@ enum Command {
     Guide,
     /// Initialize a project in the current directory.
     Init,
+    /// Check local execution prerequisites without starting a worker.
+    Doctor,
+    /// Choose an OpenCode model and configure a user or project connection.
+    Setup(onboarding::Setup),
+    /// Allow execution in this project on future starts.
+    Trust {
+        /// Also allow members that request project tools to use them as your user.
+        #[arg(long)]
+        project_tools: bool,
+    },
+    /// Revoke saved permission for future starts, without stopping active work.
+    Untrust,
     /// Show the nearest project's local state.
     Status,
     /// List team members or inspect a member's execution settings.
@@ -69,8 +82,18 @@ enum Command {
     },
     /// Address members or post context to a discussion.
     Send(Message),
-    /// Queue a question for one member and return its message ID.
-    Ask(Message),
+    /// Ask one member and wait up to five minutes while processing is active.
+    Ask {
+        #[command(flatten)]
+        message: Message,
+        /// Return the receipt immediately, without waiting for the answer.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Read or wait for the answer to an existing question (for example m1).
+    Wait { id: String },
+    /// Talk to @member in a new thread. Enter /exit to finish.
+    Chat { member: String },
     /// Start or inspect a discussion and manage subscriptions.
     #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Thread {
@@ -285,6 +308,8 @@ impl Cli {
             }
             Command::Init => Project::init()?,
             Command::Stop
+            | Command::Untrust
+            | Command::Wait { .. }
             | Command::Status
             | Command::Pause
             | Command::Worker(_)
@@ -322,6 +347,38 @@ impl Cli {
         };
         match &self.command {
             Command::Guide => unreachable!("standalone command"),
+            Command::Doctor | Command::Setup(_) => {
+                if let Command::Setup(options) = &self.command {
+                    onboarding::setup(&project, options, self.json)?;
+                }
+                show(&onboarding::doctor(&project)?, &|v| ui.doctor(v));
+            }
+            Command::Trust { .. } | Command::Untrust => {
+                let grant = match self.command {
+                    Command::Trust { project_tools } => Some(project_tools),
+                    _ => None,
+                };
+                onboarding::save(&project, grant)?;
+                show(
+                    &json!({"project":project.root,"saved_trust":grant.is_some(),"project_tools":grant==Some(true)}),
+                    &|_| {
+                        ui.receipt(&format!(
+                            "{} · {}",
+                            match grant {
+                                Some(true) => "Trusted with project tools",
+                                Some(false) => "Trusted without project tools",
+                                None => "Saved trust removed for future starts",
+                            },
+                            project.root.display()
+                        ));
+                        if std::env::var_os("NOXLET_TRUSTED_PROJECT").is_some() {
+                            ui.receipt(
+                                "NOXLET_TRUSTED_PROJECT overrides saved trust for this shell.",
+                            );
+                        }
+                    },
+                );
+            }
             Command::Team { action } => {
                 let effective = operator::effective(&project)?;
                 if let Some(TeamAction::Show { id }) = action {
@@ -356,17 +413,43 @@ impl Cli {
                     ui.preferences(v)
                 })
             }
-            Command::Send(m) | Command::Ask(m) => {
+            Command::Send(m) | Command::Ask { message: m, .. } => {
+                let ask = matches!(self.command, Command::Ask { .. });
                 let result = conversation::send(
                     &project,
                     m.thread.as_deref(),
                     m.task.as_deref(),
                     &m.to,
                     &m.text,
-                    matches!(self.command, Command::Ask(_)),
+                    ask,
                     m.key.as_deref(),
                 )?;
-                show(&result, &|v| ui.message(v));
+                if !self.json {
+                    ui.message(&result);
+                }
+                if let Command::Ask { no_wait, .. } = self.command
+                    && !(self.json && no_wait)
+                {
+                    let value =
+                        conversation::wait(&project, result["id"].as_str().unwrap(), no_wait)?;
+                    show(&value, &|v| ui.answer(v, false));
+                } else if self.json {
+                    println!("{result}");
+                }
+            }
+            Command::Wait { id } => {
+                show(&conversation::wait(&project, id, false)?, &|v| {
+                    ui.answer(v, false)
+                });
+            }
+            Command::Chat { member } => {
+                if self.json {
+                    return Err(Error::new(
+                        "invalid_usage",
+                        "Use ask --json for scripted questions",
+                    ));
+                }
+                ui.chat(&project, member.strip_prefix('@').unwrap_or(member))?;
             }
             Command::Thread {
                 action,
@@ -543,7 +626,7 @@ impl Cli {
                 filter,
             } => return events::log(&project, *after, false, self.json, *follow, filter, &ui),
             Command::Start { foreground: true } => {
-                supervisor::run(&project)?;
+                supervisor::run(&project, onboarding::authorize(&project, self.json)?)?;
                 if self.json && std::env::var_os("NOXLET_BACKGROUND_CHILD").is_none() {
                     println!("{}", json!({"supervisor":"stopped"}));
                 }
@@ -553,7 +636,9 @@ impl Cli {
             | Command::Resume
             | Command::Stop => {
                 let state = match self.command {
-                    Command::Start { .. } => supervisor::start(&project)?,
+                    Command::Start { .. } => {
+                        supervisor::start(&project, onboarding::authorize(&project, self.json)?)?
+                    }
                     Command::Pause => supervisor::control(&project, "paused")?,
                     Command::Resume => supervisor::control(&project, "running")?,
                     _ => supervisor::control(&project, "stopping")?,

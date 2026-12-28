@@ -104,6 +104,15 @@ fn human_views_keep_context_without_raw_json_or_terminal_escapes_in_pipes() {
     assert!(show(&["decision", "show", "r1"]).contains("Fewer steps"));
     assert!(show(&["log"]).contains("decision.requested"));
     assert!(show(&["--verbose", "@kim", "Hello"]).contains("@kim"));
+    let question = show(&["ask", "First question"]);
+    for hint in [
+        "stopped",
+        "noxlet start",
+        "noxlet thread show th2",
+        "noxlet wait m2",
+    ] {
+        assert!(question.contains(hint), "{question}");
+    }
     assert_eq!(p.json(&["team", "--verbose"]), p.json(&["team"]));
 }
 
@@ -365,6 +374,155 @@ fn changed_instruction_requires_a_fresh_answer_before_dispatch() {
     let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
     let last = calls.lines().last().unwrap();
     assert!(last.contains("beta") && !last.contains("alpha"));
+}
+
+#[test]
+fn first_conversation_offline_check_setup_and_revocation() {
+    let p = Project::new();
+    let root = p.0.path().join("new project");
+    let bin = p.0.path().join("bin");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::copy("tests/fixtures/worker.sh", bin.join("opencode")).unwrap();
+    fs::write(
+        root.join("noxlet.yaml"),
+        "team: {writer: {instructions: Draft}}",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env("PATH", &bin)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{args:?} {out:?}"
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let d = run(&["doctor"]);
+    assert_eq!(d["trusted"], false);
+    assert_eq!(d["missing_models"][0], "writer");
+    assert_eq!(d["authentication"], "unknown");
+    assert!(!p.0.path().join("user").exists());
+    let human = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = human(&["doctor"]);
+    assert!(
+        text.contains("noxlet setup --model") && !text.contains("Install"),
+        "{text}"
+    );
+    let setup = human(&["setup", "--model", "test/fixture"]);
+    assert!(
+        setup.contains("noxlet trust") && !setup.contains("noxlet start"),
+        "{setup}"
+    );
+    assert!(
+        setup.find("noxlet trust") < setup.find("--login") && setup.contains("if required"),
+        "{setup}"
+    );
+    assert_eq!(run(&["doctor"])["trusted"], false);
+    run(&["trust"]);
+    assert_eq!(run(&["doctor"])["trusted"], true);
+    assert_eq!(run(&["doctor"])["project_tools"], false);
+    run(&["trust", "--project-tools"]);
+    assert_eq!(run(&["doctor"])["project_tools"], true);
+    run(&["trust"]);
+    let refused = p
+        .command(&["start"])
+        .current_dir(&root)
+        .env_remove("NOXLET_HOME")
+        .output()
+        .unwrap();
+    failure(refused, "untrusted_project");
+    run(&["start"]);
+    let status = run(&["status"]);
+    run(&["thread", "Unrelated"]);
+    let reply = human(&["ask", "First"]);
+    let follow = human(&["ask", "--thread", "th2", "--to", "writer", "Next"]);
+    let task = run(&["task", "context"]);
+    let scoped = human(&[
+        "ask",
+        "--task",
+        task["id"].as_str().unwrap(),
+        "Task question",
+    ]);
+    run(&["stop"]);
+    assert!(
+        scoped.contains(&format!(
+            "noxlet ask --task {} --to writer",
+            task["id"].as_str().unwrap()
+        )),
+        "{scoped}"
+    );
+    assert_eq!(status["profile"], "no-tools");
+    assert!(
+        reply.contains("@writer: checked") && reply.contains("noxlet ask --thread th2 --to writer"),
+        "{reply}"
+    );
+    assert!(follow.contains("@writer: checked"));
+    assert_eq!(
+        run(&["thread", "show", "th2"])["messages"][3]["reply_to"],
+        "m3"
+    );
+    run(&["untrust"]);
+    assert_eq!(run(&["doctor"])["trusted"], false);
+    failure(
+        p.command(&["start"])
+            .current_dir(&root)
+            .env_remove("NOXLET_HOME")
+            .env_remove("NOXLET_TRUSTED_PROJECT")
+            .output()
+            .unwrap(),
+        "untrusted_project",
+    );
+}
+
+#[test]
+fn first_conversation_cannot_take_trust_or_an_adapter_from_the_checkout() {
+    let p = Project::new();
+    let root = p.0.path();
+    let state = root
+        .join("state/projects")
+        .join(p.json(&["status"])["project_id"].as_str().unwrap());
+    fs::write(state.join("trust"), "trusted").unwrap();
+    fs::copy("tests/fixtures/worker.sh", root.join("opencode")).unwrap();
+    let out = p
+        .command(&["doctor"])
+        .env_remove("NOXLET_TRUSTED_PROJECT")
+        .env_remove("NOXLET_OPENCODE")
+        .env("PATH", root)
+        .output()
+        .unwrap();
+    let d: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(d["trusted"], false);
+    assert!(d["adapters"]["opencode"].is_null());
+    failure(
+        p.command(&["start"])
+            .env_remove("NOXLET_TRUSTED_PROJECT")
+            .output()
+            .unwrap(),
+        "untrusted_project",
+    );
+    failure(
+        p.command(&["setup", "--login", "test"]).output().unwrap(),
+        "terminal_required",
+    );
 }
 
 #[test]

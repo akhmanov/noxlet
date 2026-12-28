@@ -18,6 +18,26 @@ noxlet --version
 
 To try the checkout without installing, use `cargo build --locked` and `export PATH="$PWD/target/debug:$PATH"` instead. For development tools, a checkout-local toolchain and `just check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Ask your first question
+
+In a new directory, with OpenCode v2 on `PATH` and a model you can use:
+
+```sh
+noxlet init                 # skip if you already have noxlet.yaml
+noxlet doctor               # offline checks, no worker calls
+noxlet setup                # once: choose a user default or project-only login
+noxlet start                # review trust; runs all eligible work
+noxlet ask "What is 1 + 1?"
+noxlet chat @author         # starter team; /exit ends the chat
+noxlet stop
+```
+
+**Already using OpenCode?** In `noxlet setup`, choose the existing connection, then a provider and model. Confirm copying that provider's saved accounts for trusted projects. Alternatively, sign in separately or save just the model. In your next project using the same Noxlet home, `noxlet init`, `noxlet start` and `noxlet ask "1+1=?"` are enough once the provider is configured. Each project still needs its own trust decision. See [connection scope and reset](docs/cli.md#worker-route).
+
+**Without an interactive terminal:** use `noxlet setup --model provider/model` for a project fallback if no user default applies. Review the project and run `noxlet trust` before `noxlet start`. If the provider requires a separate project login, complete it in a terminal first with `noxlet setup --login PROVIDER`. Skip `chat` when there is no input: it exits at EOF without sending a message. Use `ask` for each follow-up instead.
+
+`ask` waits for the reply. To follow up, repeat `ask` for the default member in General or use the printed `Continue` command to keep the exact recipient and discussion. If you asked before starting, run `noxlet start` and then `noxlet wait m1` with the printed ID. Do not send the question twice. Use `ask --no-wait` for an immediate receipt or `send` for an asynchronous message. See [conversations](docs/cli.md#conversations).
+
 ## Delegate operation to an AI agent
 
 Give an external agent shell access to the binary in the intended project. Check that `noxlet --help` lists `guide`. Then try this prompt:
@@ -40,7 +60,8 @@ With `noxlet` on `PATH`, run this in the same shell to create a disposable proje
 
 ```sh
 demo=$(mktemp -d "${TMPDIR:-/tmp}/noxlet-demo.XXXXXXXX") &&
-cd "$demo" &&
+mkdir "$demo/project" &&
+cd "$demo/project" &&
 export NOXLET_HOME="$demo/state" &&
 noxlet init --json &&
 noxlet team &&
@@ -64,7 +85,7 @@ State lives under `~/.noxlet/projects/<project_id>/` by default. Set `NOXLET_HOM
 
 This optional step uses a real model. In the same disposable project, check that `noxlet task list` shows only `t1` queued and `noxlet status --json` shows no queued deliveries. `start` admits **all eligible work**. If you already tried the group example, use a fresh demo instead.
 
-Follow the [OpenCode setup](docs/cli.md#worker-route) using the `project_id` from `init --json`. Then run:
+Follow the [OpenCode setup](docs/cli.md#worker-route) with `noxlet doctor` and `noxlet setup`. Then run:
 
 ```sh
 noxlet start && noxlet status --json
@@ -116,7 +137,14 @@ just run team show reviewer
 just run team --json
 ```
 
-In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. It can [delegate](docs/cli.md#member-delegation) to `architect`, `developer`, `tester` and `reviewer`. Address any member directly with `task --to`. The four specialists request project tools and require `NOXLET_PROFILE=trusted`. Their assignments share one slot and a 13-run budget per root task, including resumptions. The starter team created by `init` is separate.
+In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. It can [delegate](docs/cli.md#member-delegation) to `architect`, `developer`, `tester`, `reviewer`, `ux` and `onboarding`. Specialists request project tools; grant them separately at startup or with `noxlet trust --project-tools`. They share one slot and a 13-run budget per root task, including resumptions. The starter team created by `init` is separate.
+
+For a first-use review, provide a disposable candidate, compiled binary, scratch directory and local fixture. Give `ux` the goal without instructions on how to reach it. Ask `onboarding` to independently replay the published steps and verify recovery. For example, in the candidate:
+
+```sh
+noxlet task --to ux "Find out how to get an answer from a teammate. Report the first confusing step."
+noxlet task --to onboarding "Try the README first question from a clean home. Verify one answer after a stopped start."
+```
 
 Choose your own models in `noxlet.local.yaml` or a user profile. See [portable configuration and skills](docs/cli.md#portable-configuration-and-skills) and [the isolated trial setup](ROADMAP.md#first-team-trial).
 

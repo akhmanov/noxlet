@@ -12,6 +12,8 @@ The [collaboration design](openspec/changes/enable-member-collaboration/design.m
 - `team.rs` combines user, project and local execution settings. `skills.rs` reads catalog metadata, validates names and activates an explicitly requested skill at intake. Project tools remain subject to the separate operator grant. State-only commands such as `status` and `stop` resolve project identity without parsing mutable team or skill files.
 - `store.rs` reads absent state through a query-only in-memory schema. First writes stage the schema and transaction in a private file and publish without replacing an existing queue. A losing writer applies its database-only operation to the winner. `start` prepares state before taking ownership; explicit `init` and stopped recovery take the supervisor lock first. An incompatible database stays in place.
 - `ui.rs` renders operator output. `cli.rs` preserves machine responses and the member protocol; event streams keep their own cursor and flush rules.
+- `onboarding.rs` resolves operator trust outside the project, separately from project tool access. It checks adapter paths without launching them. An authorized background start passes its root and profile to the foreground child. Login is an explicit interactive operation with the isolated worker home.
+- `connection.rs` owns the user fallback and optional provider-scoped OpenCode snapshot. Only explicit setup accesses a personal login. Authorized startup provisions a separate per-project copy for matching routes; the connection generation separates native sessions. The default file references a private OpenCode home, never an exported secret. Project and member settings retain precedence.
 - Commit transitions and their events together. Never hold a transaction over a worker call or a stream write. `events.rs` orders notifications by project-local sequence. Clients resume after the last processed sequence and deduplicate by project and sequence.
 
 ## From instruction to result
@@ -26,6 +28,8 @@ The [collaboration design](openspec/changes/enable-member-collaboration/design.m
 ## Conversation delivery
 
 Thread subscriptions wake members only on operator message events. Replies never wake subscribers, and a direct answer resumes only the waiting caller. This prevents a single reply from triggering duplicate work or a cascade of new calls. Commit the message and unique recipient deliveries together. A project-local client key identifies a repeat request; changed content with that key is a conflict.
+
+`ask`, `wait` and `chat` read committed operator question deliveries and their replies by message and job ID. A client timeout or exit does not change delivery state. No read transaction spans the wait.
 
 Store session mappings with the accepted transition. Scope reuse by identity, effective model, instructions and policy, plus task, revision and retry for per-task members. Durable results, answers and guidance are available independently of session reuse.
 

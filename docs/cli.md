@@ -30,7 +30,7 @@ The host skill is optional guidance for an external operator, not a permission g
 
 Use `team` for the roster and `status` for active work, questions and failures. Follow IDs into `task show t1`, `thread show th1` or `decision show d1`. On narrow terminals lists switch from aligned columns to stacked entries. State labels work without color. Set `NO_COLOR` to disable ANSI styling; pipes and `TERM=dumb` use plain text. Use `--verbose` for setting origins, instructions, worker details or individual attempts. `--json` takes precedence for scripts.
 
-Inspection does not initialize project state. The first accepted task, message, thread, decision record or saved preference creates the database automatically. `start` prepares the queue before probing workers, even if a probe fails. `log -f` and `decision subscribe` may start before the queue exists. Use `--after 0` to include events committed before the listener started.
+Inspection does not initialize project state. The first accepted task, message, thread, decision record or saved preference creates the database automatically. An authorized `start` prepares the queue before probing workers, even if a probe fails. `log -f` and `decision subscribe` may start before the queue exists. Use `--after 0` to include events committed before the listener started.
 
 ## Local control loop
 
@@ -116,6 +116,8 @@ team:
   developer: {profile: coding}
   tester: {profile: coding}
   reviewer: {profile: reasoning}
+  ux: {profile: reasoning}
+  onboarding: {profile: coding}
 ```
 
 Only the project declares members, instructions and requested tools. A local `team` entry must target an existing member. Selecting a local profile replaces the member's route; local `adapter`, `model` and `effort` override individual values. Saved operator preferences and environment overrides still apply as described below. Keep credentials outside these files.
@@ -159,6 +161,23 @@ Only recipients allowed at both intake and supervisor startup are eligible. Rest
 
 ## Conversations
 
+`ask` waits up to five minutes for one member's answer. If the supervisor is stopped, the question stays queued and the receipt tells you how to continue:
+
+```text
+$ noxlet ask "What is 1 + 1?"
+Asked @author · th1 · m1
+Supervisor is stopped. Your question is queued.
+Start: noxlet start
+Conversation: noxlet thread show th1
+Wait for reply: noxlet wait m1
+```
+
+Start processing and run `noxlet wait m1`. It reads only the reply linked to that question, even after shutdown. Human answers include a `Continue` command with the actual recipient and thread or task. Replace `"..."` with your follow-up. Plain `ask` continues in General with the default recipient. Paused or throttled admission returns a pending receipt for queued work. Interrupting the wait or reaching `wait_timeout` leaves the delivery alone. For `delivery_failed`, inspect the thread and `status` before retrying. Never resubmit just to see the result.
+
+**Script change:** `ask --json` and `wait m1 --json` include `state`, `supervisor`, `blocked` and, on success, `reply.text` and `reply.reply_to`. Check `state` for `done`; queued work is also an accepted submission. Use `ask --no-wait --json` for the immediate receipt. `send` always returns immediately. `doctor`, `setup`, `trust`, `untrust`, `wait` and `chat` are now commands; use `send "doctor"` for literal text.
+
+`noxlet chat @author` starts a dedicated thread on the first question. Enter one question per line and use `/exit` or EOF to finish. If processing cannot continue, the chat returns after the pending turn. Continue later with `ask --thread th2 --to author "..."` using the printed thread ID. Chat is human-only; use `ask` for JSON.
+
 ```sh
 noxlet thread "Review the brief" --with author,editor
 noxlet send --thread th1 "Keep this under 200 words."
@@ -172,7 +191,7 @@ noxlet task --thread th1 "Use the discussion to draft a brief"
 noxlet send --task t4 "Include attendance."
 ```
 
-Use returned IDs. A task gets its own thread unless `--thread` attaches it to an existing one. `send --task` without a recipient adds context for that task revision without interrupting or waking the worker. Plain `send` and `ask` use General and the same recipient rules as tasks. `noxlet "Hello"` and `noxlet @editor "Hello"` abbreviate `send`. Use explicit `send` for text matching a command. Messages are single lines up to 4096 bytes. `ask` queues one question and returns a receipt. Ordinary messages can also receive replies. Delivery IDs (`xN`) are separate from task IDs (`tN`). Their numeric portions can have gaps.
+Use returned IDs. A task gets its own thread unless `--thread` attaches it to an existing one. `send --task` without a recipient adds context for that task revision without interrupting or waking the worker. Plain `send` and `ask` use General and the same recipient rules as tasks. `noxlet "Hello"` and `noxlet @editor "Hello"` abbreviate `send`. Use explicit `send` for text matching a command. Messages are single lines up to 4096 bytes. Ordinary messages can also receive replies. Delivery IDs (`xN`) are separate from task IDs (`tN`). Their numeric portions can have gaps.
 
 `thread show` lists recipients from recorded deliveries (`m2 operator -> author, editor: Suggest a title.`), even after completion or subscription changes. Replies identify the original post (`m5 editor [reply to m2]: Try a shorter title.`). Context with no deliveries has no recipient label. Non-completed deliveries still appear below the messages with their ID, member, state and any error. Use `thread show --json` for the structured snapshot, including `reply_to` and delivery records.
 
@@ -262,7 +281,7 @@ This takes two submissions. If the editor needs to decide who should be involved
 | What settings win for the next start? | `noxlet team --json` (same snapshot as `config show --effective --json`) |
 | What actually ran? | `noxlet report --json` |
 
-For OpenCode, a member environment override wins over the saved member preference, then the member's resolved model. Only members without a model use the fallback (`NOXLET_MODEL`, then the saved default). For concurrency, `NOXLET_MAX_WORKERS` wins over saved `--workers`, then YAML `limits.concurrency`, then one. Set only the layer you need.
+For OpenCode, a member environment override wins over the saved member preference, then the member's resolved model. Only members without a model use the fallback (`NOXLET_MODEL`, then the saved project default, then the user default). `team --json` identifies the winning source. For concurrency, `NOXLET_MAX_WORKERS` wins over saved `--workers`, then YAML `limits.concurrency`, then one. Set only the layer you need.
 
 ```sh
 noxlet config set --model provider/model --workers 3
@@ -274,23 +293,34 @@ Saved preferences apply on the next supervisor start. Member model overrides app
 
 ## Worker route
 
-From the project root, with OpenCode v2 on `PATH`, set project trust and the starter's model. Replace `provider/model` with an available model ID. Copy the `project_id` value from `noxlet status --json` in place of `paste-project-id-here`.
+Run `noxlet doctor` for local checks. It lists missing models, executable paths, trust and requested tool access without running adapters or contacting providers. Authentication is **unknown** offline. Use `doctor --verbose` for the worker home. Install OpenCode v2 on `PATH` outside the project. Only absolute directories are searched.
+
+Run `noxlet setup` from a configured project. Select an existing OpenCode connection, sign in separately, choose a model without credentials, configure just this project, or skip. The existing connection path lists providers and models using `opencode models --standalone` in your home. A listing does not prove a saved login. Confirm the provider before copying its accounts. Setup never starts workers or grants trust.
+
+| Goal | Command |
+| --- | --- |
+| Save only a user fallback | `noxlet setup --user --model provider/model` |
+| Also copy that provider's saved OpenCode accounts | `noxlet setup --user --model provider/model --reuse` |
+| Sign in separately for the user default | `noxlet setup --user --model provider/model --login provider` (terminal) |
+| Remove the user default and reusable source | `noxlet setup --user --reset` |
+| Set only this project's fallback | `noxlet setup --model provider/model --json` |
+| Sign in for this project only | `noxlet setup --login provider` (terminal) |
+
+There is one user default per `NOXLET_HOME` (normally `~/.noxlet`), outside the project. Setting a new user default replaces the previous choice, including its reusable login. `doctor --json` shows `user_model`, whether `user_connection` applies, and the planned `worker_home`. Project trust remains independent. Explicit `--reuse` authorizes the copy even in JSON mode. Never put a key in a model name or command argument.
+
+OpenCode handles provider-scoped export and import. Noxlet transfers the payload in memory to a private OpenCode home and provisions a separate worker home on the first authorized start for that provider. Other providers keep the project-local home. A separate project login takes precedence for its provider. User plugins, unrelated providers, shell variables and native sessions are not copied. The selected executable path is checked on startup; repeat setup if it changes. Copies are snapshots: after rotating credentials, repeat setup and restart. Reset removes the reusable source, not existing project copies, running sessions or provider-side access. Revoke compromised credentials at the provider.
+
+For custom OpenAI-compatible providers, reuse supports the standard `~/.config/opencode/opencode.json` `provider` entry with `@ai-sdk/openai-compatible`, a plain HTTPS `options.baseURL` and model definitions. Only basic model metadata and supported reasoning effort variants are carried over, not inline keys, headers or plugins. For JSONC, nonstandard paths, custom integrations or additional options, use project-only setup and configure the provider in `.config/opencode/opencode.json` under the project's `worker-home` before signing in.
+
+Interactive `start` offers saved trust, trust once for this launch, or cancel (default). Project tools require a separate grant. `noxlet trust` saves execution permission without tools; `noxlet trust --project-tools` also allows project access for eligible members. `noxlet untrust` clears the saved grant for future starts; run `stop` to end active supervision. Saved trust requires a state directory outside the checkout. Noninteractive and JSON starts never prompt.
+
+For automation, explicit environment overrides take precedence. An incorrect trusted path blocks startup even with saved trust. Replace `provider/model` with an available model ID:
 
 ```sh
 export NOXLET_TRUSTED_PROJECT="$(pwd -P)"
 export NOXLET_OPENCODE="$(command -v opencode)"
 export NOXLET_MODEL='provider/model'
-project_id='paste-project-id-here'
-worker_home="${NOXLET_HOME:-$HOME/.noxlet}/projects/$project_id/worker-home"
-mkdir -p "$worker_home"
-```
-
-The worker does not inherit your normal OpenCode login or shell credentials. For a custom provider, configure its endpoint and model in `"$worker_home/.config/opencode/opencode.json"` first. For a provider that requires login, connect it in the isolated home. The provider ID is the part before the first `/` in `NOXLET_MODEL`.
-
-```sh
-env -i HOME="$worker_home" PATH="$PATH" TERM="${TERM:-dumb}" \
-  "$NOXLET_OPENCODE" auth login --standalone "${NOXLET_MODEL%%/*}"
-noxlet team
+noxlet doctor --json
 ```
 
 `team` verifies the selected routes, not authentication. Return to the [first-result walkthrough](../README.md#supervise-a-trusted-project) to run the queued task. For `missing_model`, set `NOXLET_MODEL` or save the fallback with `noxlet config set --model provider/model`. If startup was refused, correct the settings and run `start` again without adding another task. A failed worker attempt is different: restarting alone will not retry it.

@@ -45,6 +45,7 @@ pub fn prepare_restricted(project: &Project) -> Result<(), Error> {
 }
 
 pub struct Route {
+    connection: Option<(String, PathBuf)>,
     pub claude: bool,
     pub variants: bool,
     pub resume: bool,
@@ -53,14 +54,13 @@ pub struct Route {
     pub version: String,
 }
 
+pub const WORKER_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
+
 fn command(project: &Project, exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.current_dir(&project.root)
         .env_clear()
-        .env(
-            "PATH",
-            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-        )
+        .env("PATH", WORKER_PATH)
         .env("HOME", project.state.join("worker-home"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -106,22 +106,17 @@ async fn probe_output(project: &Project, exe: &Path, args: &[&str]) -> Result<St
 }
 
 impl Route {
+    pub fn connection_home(&self, model: &str) -> Option<&Path> {
+        let (provider, home) = self.connection.as_ref()?;
+        (model.split_once('/')?.0 == provider).then_some(home)
+    }
+
     pub async fn probe(
         project: &Project,
         settings: &crate::operator::Settings,
         claude: bool,
     ) -> Result<Self, Error> {
-        let trusted = env::var_os("NOXLET_TRUSTED_PROJECT")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .and_then(|p| p.canonicalize().ok());
-        if trusted.as_ref() != Some(&project.root) {
-            return Err(Error::new(
-                "untrusted_project",
-                "Set NOXLET_TRUSTED_PROJECT to the absolute path of this trusted project",
-            ));
-        }
-        let model = settings.default_model()?.unwrap_or_default();
+        let model = settings.default_model(project)?.unwrap_or_default();
         let mut configured = !model.is_empty();
         for (id, a) in &project.team.agents {
             configured |= a.model.is_some() || settings.model_override(id)?.is_some();
@@ -132,22 +127,18 @@ impl Route {
                 "Run `noxlet config set --model provider/model` or set NOXLET_MODEL for this session",
             ));
         }
-        let variable = if claude {
-            "NOXLET_CLAUDE_CODE"
+        let executable = crate::onboarding::executable(project, claude)?;
+        let connection = if !claude
+            && let Some(c) = crate::connection::load(project)?
+            && c.applies(project, &settings.inspect(project)?)
+        {
+            c.check_executable(&executable)?;
+            Some(c)
         } else {
-            "NOXLET_OPENCODE"
+            None
         };
-        let executable = env::var_os(variable)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .ok_or_else(|| {
-                Error::new(
-                    "missing_executable",
-                    format!("Set {variable} to the absolute adapter executable path"),
-                )
-            })?
-            .canonicalize()?;
-        std::fs::create_dir_all(project.state.join("worker-home"))?;
+        let home = project.state.join("worker-home");
+        std::fs::create_dir_all(&home)?;
         let text = probe_output(project, &executable, &["--version"]).await?;
         if claude {
             let help = probe_output(project, &executable, &["--help"]).await?;
@@ -169,6 +160,7 @@ impl Route {
                 ));
             }
             return Ok(Self {
+                connection: None,
                 claude,
                 executable,
                 model,
@@ -194,7 +186,14 @@ impl Route {
         {
             return Err(unsupported());
         }
+        let connection = if let Some(c) = connection {
+            let home = c.prepare(project, &executable).await?;
+            Some((c.model.split_once('/').unwrap().0.to_owned(), home))
+        } else {
+            None
+        };
         Ok(Self {
+            connection,
             claude,
             variants: help.contains("#variant"),
             resume: help
@@ -217,6 +216,9 @@ impl Route {
     ) -> Result<(Child, usize), Error> {
         let mut cmd = command(project, &self.executable);
         cmd.current_dir(dir);
+        if let Some(home) = self.connection_home(model) {
+            cmd.env("HOME", home);
+        }
         if let Some(channel) = channel {
             cmd.env("NOXLET_CALLER", channel.context()?)
                 .env("NOXLET_BIN", env::current_exe()?);

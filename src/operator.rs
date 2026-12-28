@@ -49,7 +49,7 @@ pub struct Settings {
 impl Settings {
     pub fn inspect(&self, project: &Project) -> Result<Value, Error> {
         let team = &project.team;
-        let default = self.default_model()?;
+        let default = self.default_model(project)?;
         let mut members = serde_json::Map::new();
         for (id, a) in &team.agents {
             let mut record = json!(a);
@@ -76,6 +76,8 @@ impl Settings {
                     "NOXLET_MODEL"
                 } else if self.defaults.model.is_some() {
                     "saved preference"
+                } else if default.is_some() {
+                    "user default"
                 } else {
                     "unresolved"
                 });
@@ -108,10 +110,13 @@ impl Settings {
         }
         Ok(self.members.get(id).and_then(|p| p.model.clone()))
     }
-    pub fn default_model(&self) -> Result<Option<String>, Error> {
+    pub fn default_model(&self, project: &Project) -> Result<Option<String>, Error> {
         match std::env::var("NOXLET_MODEL") {
             Ok(value) if valid_model(&value) => Ok(Some(value)),
-            Err(std::env::VarError::NotPresent) => Ok(self.defaults.model.clone()),
+            Err(std::env::VarError::NotPresent) => match &self.defaults.model {
+                Some(model) => Ok(Some(model.clone())),
+                None => Ok(crate::connection::load(project)?.map(|c| c.model)),
+            },
             _ => Err(Error::new("invalid_route", "Expected provider/model")),
         }
     }

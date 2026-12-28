@@ -1,11 +1,13 @@
 mod assignment;
 mod cli;
 mod collaboration;
+mod connection;
 mod conversation;
 mod decisions;
 mod events;
 mod execution;
 mod jobs;
+mod onboarding;
 mod operator;
 mod project;
 mod skills;
