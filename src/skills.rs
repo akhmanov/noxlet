@@ -18,6 +18,8 @@ pub type Catalog = BTreeMap<String, Skill>;
 struct Header {
     name: String,
     description: String,
+    #[serde(default)]
+    metadata: serde_json::Value,
 }
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -90,6 +92,11 @@ fn scan(root: &Path, paths: &[PathBuf]) -> Result<Catalog, Error> {
                 .ok_or_else(|| invalid("Invalid skill path"))?
                 .to_owned();
             let header = metadata(root, &source)?;
+            // Host onboarding must not change a worker's wildcard selection or
+            // conflict with a separately defined worker skill of the same name.
+            if header.name == "noxlet" && header.metadata["noxlet-role"] == "operator" {
+                continue;
+            }
             if let Some(old) = catalog.get(&header.name) {
                 if root.join(&old.source).canonicalize()? == file.canonicalize()? {
                     continue;

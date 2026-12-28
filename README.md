@@ -18,6 +18,22 @@ noxlet --version
 
 To try the checkout without installing, use `cargo build --locked` and `export PATH="$PWD/target/debug:$PATH"` instead. For development tools, a checkout-local toolchain and `just check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Delegate operation to an AI agent
+
+Give an external agent shell access to the binary in the intended project. Check that `noxlet --help` lists `guide`. Then try this prompt:
+
+> Act as my external Noxlet operator. Read `noxlet guide`, inspect this project and any existing work, and propose the smallest suitable team for my brief. Ask me before starting workers. Leave publication decisions to me. Verify the result independently and report task IDs, usage and open questions.
+
+Add your actual brief, budget and permissions. If the binary is not on `PATH`, provide its absolute path. The [operator guide](docs/operator-guide.md) is built into the executable. No source checkout is required.
+
+Optional: install the [operator skill](skills/noxlet/SKILL.md) with [Skills CLI](https://github.com/vercel-labs/skills). For example, from a project next to this checkout:
+
+```sh
+npx skills add ../noxlet/skills --skill noxlet -a opencode -p
+```
+
+See [host integration](docs/cli.md#external-operators) for other hosts and a short `AGENTS.md` example. The agent operates the CLI from outside the team; it does not need a member entry.
+
 ## Try the offline queue
 
 With `noxlet` on `PATH`, run this in the same shell to create a disposable project. The queue stays inside the demo directory.

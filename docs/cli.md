@@ -2,6 +2,30 @@
 
 Run commands in one project root or a subdirectory. The nearest valid `noxlet.yaml` is enough: inspection returns an empty, stopped queue until the first write. A malformed marker blocks discovery of any parent project. Only `init` creates a starter configuration, in the current directory. Use `--help` on any command for its arguments.
 
+## External operators
+
+Check `noxlet --help` for `guide` before using it on older builds: unknown words can be shorthand messages. On this build use `noxlet send "guide"` to send that literal word.
+
+`noxlet guide` prints the embedded [operator guide](operator-guide.md) as Markdown. `noxlet guide --json` returns the same text in `guide`. Both work without project configuration, Node.js or provider access and create no state.
+
+For repeat use, install the optional [operator skill](../skills/noxlet/SKILL.md) from the **target project's root**. Use the absolute or relative path to the checkout's `skills/` directory, not the whole development tree. With a sibling checkout named `noxlet`:
+
+```sh
+npx skills add ../noxlet/skills --list
+npx skills add ../noxlet/skills --skill noxlet -a opencode -p
+```
+
+`-p` selects project scope. Replace `opencode` with the target host (e.g. `claude-code`), or omit `-a opencode` to let [Skills CLI](https://github.com/vercel-labs/skills) select hosts. It manages installation and its lockfile. With OpenCode the project skill is `.agents/skills/noxlet/SKILL.md`. If the host does not discover it, point the agent directly to `noxlet guide`. For a host that reads `AGENTS.md`, you can add this policy yourself:
+
+```md
+When asked to operate the Noxlet team, read `noxlet guide` first.
+Inspect existing work before submitting assignments. Use `--json`.
+Keep human-reserved decisions pending and verify deliverables independently.
+If you are a Noxlet worker, stay within your assigned member role.
+```
+
+The host skill is optional guidance for an external operator, not a permission grant. The `noxlet` skill marked `metadata.noxlet-role: operator` is excluded from worker catalogs, including `skills: "*"`. Operator calls made by a person and by an external agent have the same authority. Write down what the human retains; a running supervisor does not answer questions after the operator disconnects.
+
 ## Reading the terminal
 
 Use `team` for the roster and `status` for active work, questions and failures. Follow IDs into `task show t1`, `thread show th1` or `decision show d1`. On narrow terminals lists switch from aligned columns to stacked entries. State labels work without color. Set `NO_COLOR` to disable ANSI styling; pipes and `TERM=dumb` use plain text. Use `--verbose` for setting origins, instructions, worker details or individual attempts. `--json` takes precedence for scripts.

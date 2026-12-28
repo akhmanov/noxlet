@@ -25,6 +25,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the offline Markdown guide for an external operator or AI agent.
+    Guide,
     /// Initialize a project in the current directory.
     Init,
     /// Show the nearest project's local state.
@@ -272,6 +274,15 @@ impl Cli {
             return Ok(());
         }
         let project = match self.command {
+            Command::Guide => {
+                const GUIDE: &str = include_str!("../docs/operator-guide.md");
+                if self.json {
+                    println!("{}", json!({"guide": GUIDE}));
+                } else {
+                    print!("{GUIDE}");
+                }
+                return Ok(());
+            }
             Command::Init => Project::init()?,
             Command::Stop
             | Command::Status
@@ -310,6 +321,7 @@ impl Cli {
             }
         };
         match &self.command {
+            Command::Guide => unreachable!("standalone command"),
             Command::Team { action } => {
                 let effective = operator::effective(&project)?;
                 if let Some(TeamAction::Show { id }) = action {

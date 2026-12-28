@@ -35,6 +35,77 @@ fn error(home: &Path, cwd: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn operator_guide_works_before_discovery_and_preserves_local_files() {
+    let temp = sandbox();
+    let p = temp.path();
+    fs::write(p.join("noxlet.yaml"), "[broken").unwrap();
+    fs::write(p.join("AGENTS.md"), "Local policy").unwrap();
+    let guide = run(p, p, &["guide"]);
+    assert!(
+        guide.status.success() && guide.stderr.is_empty(),
+        "{guide:?}"
+    );
+    let body = String::from_utf8(guide.stdout).unwrap();
+    assert!(body.starts_with("# ") && !body.contains('\x1b'));
+    assert_eq!(json(p, p, &["guide", "--json"])["guide"], body);
+    assert!(!p.join(".agents").exists());
+    assert!(!p.join("state").exists());
+    assert_eq!(
+        fs::read_to_string(p.join("AGENTS.md")).unwrap(),
+        "Local policy"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("noxlet.yaml")).unwrap(),
+        "[broken"
+    );
+}
+
+#[test]
+fn installing_host_skill_does_not_change_the_worker_catalog() {
+    let temp = sandbox();
+    let p = temp.path();
+    fs::write(
+        p.join("noxlet.yaml"),
+        "team: {writer: {instructions: Edit, skills: '*'}}",
+    )
+    .unwrap();
+    let dir = p.join(".noxlet/skills/existing");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: noxlet\ndescription: Local worker skill\n---\nUse the local rules.",
+    )
+    .unwrap();
+    let before = json(p, p, &["team", "--json"]);
+    let path = p.join(".agents/skills/noxlet/SKILL.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, include_bytes!("../skills/noxlet/SKILL.md")).unwrap();
+    assert_eq!(json(p, p, &["team", "--json"]), before);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(json(p, p, &["team", "--json"])["team"]["writer"]["skills"].is_null());
+}
+
+#[test]
+fn operator_guide_does_not_bypass_the_member_protocol() {
+    let temp = sandbox();
+    let p = temp.path();
+    let args = ["guide", "--json"];
+    let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p)
+        .env_clear()
+        .env("NOXLET_CALLER", "x".repeat(65))
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"]["code"],
+        "member_denied"
+    );
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn obsolete_contracts_are_rejected_without_resetting_data() {
     let temp = sandbox();
     let p = temp.path();
