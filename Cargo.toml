@@ -3,6 +3,7 @@ name = "noxlet"
 version = "0.1.0-dev"
 edition = "2024"
 description = "Headless orchestration for autonomous AI agents"
+license = "MIT"
 publish = false
 
 [dependencies]

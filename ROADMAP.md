@@ -46,4 +46,6 @@ The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md)
 
 ## Before public release
 
-After both checkpoints, choose a license and distribution channel, verify package ownership, and test the documented installation and upgrade path in a clean environment. Include one minimal team and one collaborative example. Run `just check`, document known limits and review the release candidate with the operator before publication.
+Noxlet uses [MIT](LICENSE). The first distribution format is a [local binary archive](docs/install.md) with an adjacent SHA-256 file, plus the source build. [Packaging](CONTRIBUTING.md#local-distribution) is a rehearsal, not release acceptance.
+
+After both checkpoints, select a public host, verify ownership, review signing and third-party notices, and verify upgrades against the supported prior state. Include one minimal team and one collaborative example. Run `just check`, document known limits and review the exact release candidate with the operator before publication.

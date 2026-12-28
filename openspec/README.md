@@ -14,7 +14,8 @@ The references below identify local checkpoints, not published releases. Follow 
 
 | Change | Scope |
 | --- | --- |
-| [stabilize-operator-onboarding](changes/stabilize-operator-onboarding/evidence.md) | CLI audit, custom team setup and Linux installation. |
+| [prepare-local-distribution](changes/prepare-local-distribution/evidence.md) | MIT, version policy, native archives and local installation checks. |
+| [stabilize-operator-onboarding](changes/stabilize-operator-onboarding/evidence.md) | Completed at `ac806e0`: CLI audit, custom team setup and Linux installation. |
 | [evaluate-editorial-team](changes/evaluate-editorial-team/evidence.md) | Completed at `307beb6`: assignments 4 and 5, a non-code handoff and paired factual review. |
 | [verify-first-model-result](changes/verify-first-model-result/evidence.md) | Completed at `754bffb`: obtain and verify a single model result before stopping. |
 | [verify-first-use](changes/verify-first-use/evidence.md) | Completed at `dfd10d6`: try the documented offline queue in a clean project. |

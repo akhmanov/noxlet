@@ -4,6 +4,8 @@ Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue w
 
 Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
 
+If you have a local development archive and its checksum, follow [Install a binary](docs/install.md). Otherwise build from source below. Both paths lead to the [offline queue](#try-the-offline-queue).
+
 ## Install from source
 
 From a checkout on macOS or Linux, use current stable Rust with Cargo and a C compiler and headers for bundled SQLite. The first build downloads dependencies. Choose a local prefix; no administrator privileges, `just`, OpenSpec or provider account are needed for offline use.
@@ -110,3 +112,7 @@ Use `noxlet report` for results and failed attempts, including failures under a 
 | What must a client observe? | [CLI contract](docs/cli.md) · [OpenSpec change index](openspec/README.md) |
 | How is it built? | [Architecture](ARCHITECTURE.md) · [Test policy](TESTS.md) · [Review](REVIEW.md) |
 | Where should a coding agent start? | [Agent instructions](AGENTS.md) |
+
+## License
+
+Noxlet is available under the [MIT License](LICENSE). Third-party components retain their own terms. Local binary archives include their notices in `THIRD-PARTY.txt`.

@@ -29,6 +29,19 @@ Document any required upgrade or reset. If existing data cannot be read safely, 
 4. `just check` runs `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked --all-targets` and strict OpenSpec validation. Review against [REVIEW.md](REVIEW.md). Record candidate evidence, not secrets or raw transcripts.
 5. Hand off a reviewable diff. After acceptance, archive via `/opsx-archive` and revalidate the resulting specs. The change directory is for active intent; `openspec/specs/` contains accepted contracts after archiving.
 
+## Local distribution
+
+`Cargo.toml` is the version authority. Follow Semantic Versioning: `0.1.0-dev` is a development build, `0.1.0-rc.1` would be the first candidate for review, and `0.1.0` requires explicit release acceptance. Before 1.0, use a minor bump for incompatible changes and a patch bump for compatible fixes. Document schema and CLI changes separately. Update `Cargo.lock` with the package version and verify `noxlet --version`. The crate is not configured for registry publication.
+
+Prepare local archives from a reviewed checkout with `just package` or `python3 scripts/package.py` using Python 3.9+ and the native toolchain. The script runs a locked release build, checks the executable version and includes the build's crate notices and Rust standard library notices. It writes one archive and its adjacent `.sha256` file under `target/dist/`. Keep these files together. Rebuilding the same version and target replaces its local pair. Do not mix builds from different source revisions.
+
+- Apple Silicon: use the stable `aarch64-apple-darwin` Rust toolchain with the standard library copyright files under its sysroot. The development executable has only the linker's ad hoc signature.
+- Linux: use Alpine 3.24 on ARM64 or x86-64 with `apk add cargo gcc musl-dev python3 rust-doc`. The recipe uses the Alpine Rust host triple and static musl linkage. `docs/musl-COPYRIGHT` is the unmodified `COPYRIGHT` from [musl 1.2.6](https://musl.libc.org/releases/musl-1.2.6.tar.gz). Recheck the notice when changing the toolchain or libc.
+
+Run `sh scripts/check-package.sh target/dist/<archive>.tar.gz` on the matching platform in a clean shell. It verifies the checksum and file list, installs to a disposable home, checks corrupt-copy rejection, replaces and restores the executable, and compares an offline queue before and after. This is a same-version rehearsal. For a real upgrade also test an earlier release and its documented state compatibility. See [operator instructions](docs/install.md).
+
+Local packaging is separate from publication. Before releasing, review notices, archive checksums, supported targets, signing and provenance, and obtain operator acceptance of the exact artifacts. A release tag would be `v` followed by the accepted version. No recipe here creates tags, uploads files or changes global settings.
+
 ## Local OpenCode integration
 
-Open the repository as its own OpenCode project. `/opsx-explore`, `/opsx-propose`, `/opsx-continue`, `/opsx-apply` and `/opsx-archive` are generated workflows. Preserve `continue` when refreshing the integration. `/noxlet-review` is repository-specific. Review generated diffs before accepting tooling updates. The bundled `ponytail` skill carries its own MIT notice; the project's distribution license is still undecided.
+Open the repository as its own OpenCode project. `/opsx-explore`, `/opsx-propose`, `/opsx-continue`, `/opsx-apply` and `/opsx-archive` are generated workflows. Preserve `continue` when refreshing the integration. `/noxlet-review` is repository-specific. Review generated diffs before accepting tooling updates. The bundled `ponytail` skill carries its [own MIT notice](.opencode/skills/ponytail/LICENSE).

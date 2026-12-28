@@ -23,3 +23,7 @@ spec:
     openspec validate --all --strict --no-interactive
 
 check: lint test spec
+
+# Build a local archive for the native Rust target; never publishes.
+package:
+    python3 scripts/package.py

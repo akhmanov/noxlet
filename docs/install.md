@@ -1,0 +1,54 @@
+# Install a Noxlet binary locally
+
+These instructions are for a local development candidate, not a published release. Use the archive for your system and CPU:
+
+| System | Target in the filename |
+| --- | --- |
+| macOS, Apple Silicon | `aarch64-apple-darwin` |
+| Linux ARM64 | `aarch64-alpine-linux-musl` |
+| Linux x86-64 | `x86_64-alpine-linux-musl` |
+
+Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. A checksum detects accidental changes; it is not a signature. The macOS development build is not notarized.
+
+## Verify and install
+
+In a new directory containing the archive and matching checksum, set `archive` to its actual filename. Run the following in a shell, replacing the example name as needed. Stop if any command fails.
+
+```sh
+archive=noxlet-0.1.0-dev-aarch64-apple-darwin.tar.gz
+if command -v sha256sum >/dev/null; then
+  sha256sum -c "$archive.sha256"
+else
+  shasum -a 256 -c "$archive.sha256"
+fi &&
+tar -xzf "$archive" &&
+"./${archive%.tar.gz}/noxlet" --version
+```
+
+Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. The current development version uses SQLite schema 16 and refuses incompatible state. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
+
+```sh
+mkdir -p "$HOME/.local/bin" &&
+install -m 755 "${archive%.tar.gz}/noxlet" "$HOME/.local/bin/noxlet.new" &&
+mv -f "$HOME/.local/bin/noxlet.new" "$HOME/.local/bin/noxlet" &&
+export PATH="$HOME/.local/bin:$PATH" &&
+noxlet --version
+```
+
+Add the `PATH` entry to your shell configuration if needed. No Rust toolchain is required to run this binary. To roll back, stop the supervisor and repeat both blocks with the previous verified archive and matching project state. Replacing the binary does not restore a database.
+
+## Offline smoke check
+
+Run in a new directory outside the extracted archive:
+
+```sh
+noxlet init
+noxlet team
+noxlet task "Draft a welcome message."
+noxlet task list
+noxlet status
+```
+
+Expect `author` as the default recipient, one queued task, a stopped supervisor and zero workers. Running a model requires a separate adapter and provider setup. `noxlet --help` lists the commands.
+
+To uninstall, stop your supervisors and remove only the installed executable. Keep `noxlet.yaml` and the state directory (`$NOXLET_HOME` or `~/.noxlet` by default) if you need your queue or history.
