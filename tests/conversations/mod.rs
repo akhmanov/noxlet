@@ -1,0 +1,748 @@
+use super::*;
+
+#[test]
+fn task_log_includes_notes_and_discussion_without_exposing_text() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "Prepare"]);
+    let args = ["send", "--task", "t1", "--key", "note1", "private note"];
+    let receipt = p.json(&args);
+    assert_eq!(receipt, p.json(&args));
+    p.json(&["decision", "discuss", "d1", "private discussion"]);
+    let log = p.json(&["log", "--task", "t1"]);
+    for kind in ["message.sent", "decision.discussed"] {
+        assert!(
+            log["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == kind),
+            "{log}"
+        );
+    }
+    assert!(!log.to_string().contains("private"));
+}
+
+#[test]
+fn repeated_decisions_are_deduplicated_within_one_delivery_only() {
+    let p = Project::new();
+    p.json(&["ask", "RECORD_CHOICE first"]);
+    p.json(&["ask", "RECORD_CHOICE second"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 2);
+    let rows = p.json(&["decision", "list"]);
+    assert_eq!(rows["records"].as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(rows["records"][0]["delivery"], "x1");
+    assert_eq!(rows["records"][1]["delivery"], "x2");
+    assert!(rows["records"][0]["task"].is_null());
+    assert_eq!(
+        p.json(&["decision", "list", "--task", "t1"])["records"],
+        serde_json::json!([])
+    );
+    let revised = p.json(&[
+        "decision",
+        "add",
+        "Use B",
+        "--reason",
+        "Faster",
+        "--supersedes",
+        "r1",
+    ]);
+    assert_eq!(revised["delivery"], "x1");
+}
+
+#[test]
+fn group_send_rolls_back_when_event_insert_fails() {
+    let p = Project::new();
+    p.json(&["thread", "Planning"]);
+    let db = p.db();
+    // The CLI uses a separate connection, so a SQLite TEMP trigger would not fire.
+    db.execute_batch(
+        "CREATE TRIGGER reject_message_sent BEFORE INSERT ON events
+         WHEN NEW.type = 'message.sent'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected message.sent failure');
+         END;",
+    )
+    .unwrap();
+
+    let send = [
+        "send",
+        "--thread",
+        "th1",
+        "--to",
+        "sam,kim",
+        "--key",
+        "group-retry",
+        "hello",
+    ];
+    failure(p.command(&send).output().unwrap(), "database_error");
+    let history = p.json(&["thread", "show", "th1"]);
+    assert_eq!(history["messages"], serde_json::json!([]));
+    assert_eq!(history["deliveries"], serde_json::json!([]));
+    assert_eq!(history["participants"], serde_json::json!([]));
+
+    db.execute_batch("DROP TRIGGER reject_message_sent;")
+        .unwrap();
+    p.json(&send);
+    let history = p.json(&["thread", "show", "th1"]);
+    assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(history["deliveries"].as_array().unwrap().len(), 2);
+    let log = p.json(&["log", "--member", "kim"]);
+    assert_eq!(log["events"][0]["type"], "message.sent");
+}
+
+#[test]
+fn a_revoked_ancestor_cannot_leave_queued_consultations_authorized() {
+    let p = Project::new();
+    let file = p.0.path().join("noxlet.yaml");
+    let yaml = "team:\n  lead: {instructions: Assign, permissions: {delegate: [sam]}}\n  sam: {instructions: Ask,permissions: {communicate: [kim]}}\n  kim: {instructions: Reply}";
+    fs::write(&file, yaml).unwrap();
+    p.json(&["task", "--to", "lead", "PASS_TO_SAM"]);
+    p.db().execute_batch("CREATE TRIGGER pause_consult AFTER INSERT ON posts WHEN NEW.kind='question' BEGIN UPDATE supervisor SET state='paused'; END;").unwrap();
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["supervisor"] == "paused");
+    p.json(&["stop"]);
+    fs::write(file, yaml.replace("delegate: [sam]", "delegate: []")).unwrap();
+    p.json(&["start"]);
+    let h = p.until(&["thread", "show", "th1"], |h| {
+        h["deliveries"][0]["state"] != "queued" && h["deliveries"][0]["state"] != "running"
+    });
+    assert_eq!(h["deliveries"][0]["error"], "policy_denied", "{h}");
+}
+
+#[test]
+fn lost_session_can_retry_from_history_without_replaying_completed_messages() {
+    let p = Project::new();
+    p.json(&["ask", "--to", "kim", "original content"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 1);
+    p.json(&["ask", "--to", "kim", "FAIL_RESUME"]);
+    p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
+    p.json(&["stop"]);
+    p.json(&["task", "retry", "x2"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 2);
+    let h = p.json(&["thread", "show", "th1"]);
+    assert_eq!(h["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(h["messages"][3]["reply_to"], "m3");
+}
+
+#[test]
+fn followup_receives_only_current_decisions_in_its_thread() {
+    let p = Project::new();
+    p.json(&["thread", "Plan"]);
+    p.json(&[
+        "decision",
+        "add",
+        "PreviousChoice",
+        "--thread",
+        "th1",
+        "--reason",
+        "Old",
+    ]);
+    p.json(&[
+        "decision",
+        "add",
+        "ActiveChoice",
+        "--supersedes",
+        "r1",
+        "--reason",
+        "Better",
+    ]);
+    p.json(&["thread", "Elsewhere"]);
+    p.json(&[
+        "decision",
+        "add",
+        "OtherChoice",
+        "--thread",
+        "th2",
+        "--reason",
+        "Separate",
+    ]);
+    p.json(&["task", "--thread", "th1", "Review choices"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 1);
+    let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
+    assert!(
+        calls.contains("ActiveChoice")
+            && !calls.contains("PreviousChoice")
+            && !calls.contains("OtherChoice")
+    );
+}
+
+#[test]
+fn full_message_history_cannot_be_submitted_from_an_unauthorized_context() {
+    let p = Project::new();
+    p.json(&["task", "MEMBER_POST"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["failed"] == 1);
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn edited_approved_task_requires_fresh_approval_even_after_a_worker_question() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "ASK"]);
+    p.json(&["decision", "answer", "d1", "approve"]);
+    p.json(&["start"]);
+    p.until(&["decision"], |s| s["decisions"][0]["id"] == "d2");
+    p.db()
+        .execute("UPDATE jobs SET title='new work'", [])
+        .unwrap();
+    p.until(&["decision"], |s| s["decisions"][0]["id"] == "d3");
+    failure(
+        p.command(&["decision", "answer", "d3", "alpha"])
+            .output()
+            .unwrap(),
+        "invalid_answer",
+    );
+    p.json(&["decision", "answer", "d3", "reject"]);
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "rejected");
+}
+
+#[test]
+fn task_notes_do_not_cross_into_a_sibling_with_the_same_title() {
+    let p = Project::new();
+    p.json(&["task", "same"]);
+    p.json(&["task", "--thread", "th1", "same"]);
+    p.json(&["send", "--task", "t1", "only for the first task"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
+    assert_eq!(calls.matches("only for the first task").count(), 1);
+}
+
+#[test]
+fn a_member_named_lead_is_ordinary_and_short_messages_work() {
+    let p = Project::new();
+    fs::write(
+        p.0.path().join("noxlet.yaml"),
+        "team: {lead: {instructions: Discuss}}",
+    )
+    .unwrap();
+    assert_eq!(
+        p.json(&["Привет"])["recipients"],
+        serde_json::json!(["lead"])
+    );
+    assert_eq!(
+        p.json(&["Hello"])["recipients"],
+        serde_json::json!(["lead"])
+    );
+    p.json(&["task", "--to", "lead", "draft"]);
+    assert_eq!(p.json(&["task", "show", "t3"])["member"], "lead");
+}
+
+#[test]
+fn delivery_without_a_saved_session_rebuilds_context_and_never_uses_another_thread() {
+    let p = Project::new();
+    p.json(&["thread", "first"]);
+    p.json(&["thread", "second"]);
+    p.json(&["ask", "--thread", "th1", "--to", "kim", "ContextA"]);
+    p.json(&["ask", "--thread", "th2", "--to", "kim", "ContextB"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 2);
+    p.json(&["stop"]);
+    p.db().execute("DELETE FROM agent_sessions", []).unwrap();
+    p.json(&["ask", "--thread", "th1", "--to", "kim", "CheckHistory"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 3);
+    let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
+    let last = calls.lines().last().unwrap();
+    assert!(last.contains("ContextA") && last.contains("checked") && !last.contains("ContextB"));
+}
+
+#[test]
+fn child_and_consultation_share_a_single_request_limit() {
+    let p = Project::new();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {max_runs_per_task: 2}\nteam:\n  sam: {instructions: Consult, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
+    p.json(&["task", "CONSULT_KIM"]);
+    p.json(&["start"]);
+    let b = p.until(&["task", "show", "t1"], |b| b["state"] == "failed");
+    assert_eq!(b["error"], "run_limit");
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn thread_wait_reports_an_interrupted_delivery_and_survives_lost_owner() {
+    let p = Project::new();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nteam:\n  sam: {instructions: Consult, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer, tools: project}").unwrap();
+    p.json(&["task", "WAIT_FOR_MEMBER"]);
+    let mut owner = p.stream(&["start", "--foreground"]);
+    p.until(&["status"], |s| {
+        s["workers"][0]["task_id"] == "x2" && p.0.path().join("calls").exists()
+    });
+    p.json(&["send", "--thread", "th1", "unrelated"]);
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "blocked");
+    owner.child.kill().unwrap();
+    owner.child.wait().unwrap();
+    let history = p.json(&["thread", "show", "th1"]);
+    fs::write(p.0.path().join("release"), "").unwrap();
+    assert_eq!(history["deliveries"][0]["state"], "needs_reconciliation");
+    p.json(&["start"]);
+    p.json(&["stop"]);
+    p.json(&[
+        "task",
+        "reconcile",
+        "x2",
+        "--generation",
+        "1",
+        "--confirm-stopped",
+    ]);
+    p.json(&["start"]);
+    let task = p.until(&["task", "show", "t1"], |t| {
+        matches!(t["state"].as_str(), Some("done" | "failed"))
+    });
+    assert_eq!(task["evidence"], "Interruption observed");
+}
+
+#[test]
+fn adapter_switch_in_one_thread_does_not_resume_a_foreign_session() {
+    let p = Project::new();
+    let root = p.0.path();
+    fs::write(
+        root.join("noxlet.yaml"),
+        "team: {writer: {instructions: Write, model: test/fixture}}",
+    )
+    .unwrap();
+    p.json(&["ask", "original note"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 1);
+    p.json(&["stop"]);
+    fs::write(
+        root.join("noxlet.local.yaml"),
+        "team: {writer: {adapter: claude-code, model: opus}}",
+    )
+    .unwrap();
+    let exe = root.join("claude");
+    fs::write(&exe,r#"#!/bin/sh
+case "$1" in
+--version) echo '2.1.345 (Claude Code)'; exit ;;
+--help) echo '--bare --print --output-format --tools --strict-mcp-config --model --effort --resume'; exit ;;
+esac
+case "$*" in *--resume*) exit 1 ;; *'original note'*) ;; *) exit 1 ;; esac
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"abcd1234-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"context retained\"}"}'
+"#).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    p.json(&["ask", "follow up"]);
+    let out = p
+        .command(&["start"])
+        .env("NOXLET_CLAUDE_CODE", exe)
+        .env_remove("NOXLET_OPENCODE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    p.until(&["status"], |s| {
+        s["deliveries"]["done"] == 2 || s["deliveries"]["failed"] != 0
+    });
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"][3]["text"],
+        "context retained"
+    );
+}
+
+#[test]
+fn failed_group_intake_rolls_back_and_unsubscribe_cancels_pending_wakeup() {
+    let p = Project::new();
+    p.json(&["thread", "Planning"]);
+    p.json(&["thread", "unsubscribe", "th1", "kim"]);
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["participants"],
+        serde_json::json!([])
+    );
+    failure(
+        p.command(&["send", "--thread", "th1", "--to", "sam,unknown", "test"])
+            .output()
+            .unwrap(),
+        "unknown_member",
+    );
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"],
+        serde_json::json!([])
+    );
+    p.json(&["thread", "subscribe", "th1", "kim"]);
+    p.json(&["send", "--thread", "th1", "test"]);
+    p.json(&["thread", "unsubscribe", "th1", "kim"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
+    assert_eq!(p.json(&["report"])["usage"], serde_json::json!([]));
+}
+
+#[test]
+fn member_cli_cannot_redirect_a_message_or_forge_the_author() {
+    let p = Project::new();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nteam:\n  sam: {instructions: Send, tools: project, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
+    p.json(&["task", "MEMBER_POST"]);
+    p.json(&["start"]);
+    let s = p.until(&["status"], |s| {
+        s["tasks"]["failed"] == 1 || s["deliveries"]["done"] == 1
+    });
+    assert_eq!(s["tasks"]["done"], 1, "{s}");
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"][0]["sender"],
+        "sam"
+    );
+    assert_eq!(p.json(&["decision", "list"])["records"][0]["author"], "sam");
+}
+
+#[test]
+fn replayed_send_and_duplicate_subscriptions_have_one_effect_after_restart() {
+    let p = Project::new();
+    p.json(&["thread", "Updates"]);
+    for _ in 0..2 {
+        p.json(&["thread", "subscribe", "th1", "kim"]);
+    }
+    let send = [
+        "send", "--thread", "th1", "--to", "kim", "--key", "client-7", "hello",
+    ];
+    let receipt = p.json(&send);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 1);
+    p.json(&["stop"]);
+    assert_eq!(p.json(&send), receipt);
+    let mut changed = send;
+    changed[7] = "different";
+    failure(p.command(&changed).output().unwrap(), "message_conflict");
+    p.json(&["start"]);
+    p.json(&["stop"]);
+    let h = p.json(&["thread", "show", "th1"]);
+    assert_eq!(h["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(h["deliveries"][0]["generation"], 1);
+    let log = p.json(&["log", "--thread", "th1"]);
+    assert_eq!(
+        log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "message.reply" && e["data"]["reply_to"] == receipt["id"])
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn operator_gate_and_prerequisite_hold_until_both_resolve() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "initial"]);
+    p.json(&["task", "--after", "t1", "--to", "kim", "REQUIRE_INPUT"]);
+    p.json(&["send", "--task", "t1", "approved"]);
+    p.json(&[
+        "decision",
+        "add",
+        "approved",
+        "--reason",
+        "suggestion",
+        "--task",
+        "t1",
+    ]);
+    p.json(&["start"]);
+    assert_eq!(
+        p.json(&["task", "show", "t2"])["blocked_by"],
+        serde_json::json!(["t1"])
+    );
+    failure(
+        p.command(&["decision", "answer", "d1", "maybe"])
+            .output()
+            .unwrap(),
+        "invalid_answer",
+    );
+    assert_eq!(p.json(&["status"])["tasks"]["running"], 0);
+    assert!(!p.0.path().join("calls").exists());
+    p.json(&["decision", "answer", "d1", "approve"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    let log = p.json(&["log", "--task", "t2"]);
+    assert!(
+        log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "task.done")
+    );
+}
+
+#[test]
+fn rejected_approval_cannot_be_retried_or_reused_for_an_edit() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "first"]);
+    p.db()
+        .execute("UPDATE jobs SET title='changed'", [])
+        .unwrap();
+    failure(
+        p.command(&["decision", "answer", "d1", "approve"])
+            .output()
+            .unwrap(),
+        "decision_conflict",
+    );
+    p.json(&["start"]);
+    p.until(&["decision"], |s| s["decisions"][0]["id"] == "d2");
+    p.json(&["decision", "answer", "d2", "reject"]);
+    p.json(&["stop"]);
+    failure(
+        p.command(&["task", "retry", "t1"]).output().unwrap(),
+        "retry_conflict",
+    );
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "rejected");
+    assert!(!p.0.path().join("calls").exists());
+}
+
+#[test]
+fn thread_delivery_failures_do_not_look_like_task_success() {
+    let p = Project::new();
+    p.json(&["ask", "BAD_EXIT"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
+    let h = p.json(&["thread", "show", "th1"]);
+    assert_eq!(h["messages"].as_array().unwrap().len(), 1);
+    let log = p.json(&["log", "--task", "t1"]);
+    assert_eq!(log["events"], serde_json::json!([]));
+    let log = p.json(&["log", "--thread", "th1"]);
+    assert!(
+        log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "delivery.failed" && e["data"]["delivery_id"] == "x1")
+    );
+}
+
+#[test]
+fn mixed_team_uses_distinct_protocols_and_rejects_adapter_errors() {
+    let p = Project::new();
+    let yaml = "team:\n  writer: {instructions: Write, model: test/fixture}\n  designer: {instructions: Design, adapter: claude-code, model: opus, effort: high}";
+    let root = p.0.path();
+    fs::write(root.join("noxlet.yaml"), yaml).unwrap();
+    let exe = root.join("claude");
+    fs::write(&exe,r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version) echo '2.1.345 (Claude Code)'; exit ;;
+  --help) echo '--bare --print --output-format --tools --strict-mcp-config --model --effort --resume'; exit ;;
+esac
+test "$1 $2 $3 $4 $5 $6 $7" = '--bare --print --output-format json --strict-mcp-config --tools '
+test "$8 $9 ${10} ${11}" = '--model opus --effort high'
+test -z "${NOXLET_CALLER:-}${SECRET_TOKEN:-}"
+test "${ANTHROPIC_API_KEY:-}" = fixture-only
+case "$*" in *FAIL_CLAUDE*) echo '{"type":"result","subtype":"success","is_error":true,"result":"ignore"}'; exit ;; esac
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"design ready\"}","usage":{"input_tokens":42,"output_tokens":6}}'
+"#).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    p.json(&["task", "--to", "writer", "copy"]);
+    p.json(&["task", "--to", "designer", "layout"]);
+    p.json(&["task", "--to", "designer", "FAIL_CLAUDE"]);
+    let out = p
+        .command(&["start"])
+        .env("NOXLET_CLAUDE_CODE", exe)
+        .env("NOXLET_CLAUDE_API_KEY", "fixture-only")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report = p.until(&["report"], |r| r["tasks"][2]["state"] == "failed");
+    let status = p.json(&["status"]);
+    assert_eq!(status["adapters"]["opencode"]["version"], "2.5.1");
+    assert_eq!(
+        status["adapters"]["claude-code"]["version"],
+        "2.1.345 (Claude Code)"
+    );
+    assert_eq!(report["tasks"][0]["result"], "checked");
+    assert_eq!(report["tasks"][1]["result"], "design ready", "{report}");
+    assert_eq!(report["tasks"][2]["error"], "provider_error");
+    assert_eq!(report["usage"][0]["adapter"], "claude-code");
+    p.json(&["stop"]);
+    fs::write(
+        root.join("noxlet.yaml"),
+        yaml.replace("high", "unsupported"),
+    )
+    .unwrap();
+    failure(
+        p.command(&["config", "validate"]).output().unwrap(),
+        "invalid_config",
+    );
+}
+
+#[test]
+fn addressed_posts_are_durable_correlated_and_not_tasks() {
+    let p = Project::new();
+    let th = p.json(&["thread", "Planning", "--with", "sam,kim"]);
+    assert_eq!(th["id"], "th1");
+    let post = p.json(&["send", "--thread", "th1", "shared context"]);
+    assert_eq!(post["recipients"], serde_json::json!([]));
+    p.json(&["thread", "subscribe", "th1", "kim"]);
+    let msg = p.json(&[
+        "send",
+        "--thread",
+        "th1",
+        "--to",
+        "sam,kim,sam",
+        "check context",
+    ]);
+    assert_eq!(msg["recipients"].as_array().unwrap().len(), 2);
+    let event = p.json(&["send", "--thread", "th1", "update"]);
+    assert_eq!(event["recipients"], serde_json::json!(["kim"]));
+    let q = p.json(&["ask", "--thread", "th1", "--to", "sam", "What is ready?"]);
+    assert_eq!(p.json(&["task", "list"])["tasks"], serde_json::json!([]));
+    p.json(&["start"]);
+    let h = p.until(&["thread", "show", "th1"], |h| {
+        h["messages"].as_array().unwrap().len() == 8
+    });
+    let replies = h["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["reply_to"] == q["id"])
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["sender"], "sam");
+    assert_eq!(replies[0]["text"], "checked");
+    p.json(&["stop"]);
+    p.json(&["start"]);
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["thread", "show", "th1"]), h);
+    assert_eq!(p.json(&["status"])["tasks"]["done"], 0);
+    assert_eq!(p.json(&["status"])["deliveries"]["done"], 4);
+    p.json(&["thread", "unsubscribe", "th1", "kim"]);
+    assert_eq!(
+        p.json(&["send", "--thread", "th1", "quiet"])["recipients"],
+        serde_json::json!([])
+    );
+    let log = p.json(&["log", "--thread", "th1"]);
+    assert!(!log["events"].as_array().unwrap().is_empty());
+    assert!(!log.to_string().contains("shared context"));
+}
+
+#[test]
+fn shorthand_thread_context_and_task_are_isolated() {
+    let p = Project::new();
+    let path = p.0.path().join("noxlet.yaml");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("session: fresh", "session: per-task"),
+    )
+    .unwrap();
+    assert_eq!(
+        p.json(&["Hello there"])["recipients"],
+        serde_json::json!(["sam"])
+    );
+    assert_eq!(
+        p.json(&["@kim", "Hello"])["recipients"],
+        serde_json::json!(["kim"])
+    );
+    let t = p.json(&["thread", "Separate"]);
+    let id = t["id"].as_str().unwrap();
+    p.json(&["send", "--thread", id, "private fact"]);
+    p.json(&["ask", "--thread", id, "--to", "sam", "FIRST_THREAD"]);
+    p.json(&["ask", "--thread", id, "--to", "sam", "NEXT_THREAD"]);
+    let task = p.json(&["task", "--thread", id, "FROM_DISCUSSION"]);
+    assert_eq!(task["thread"], id);
+    p.json(&["start"]);
+    let s = p.until(&["status"], |s| {
+        s["deliveries"]["done"] == 4 && s["tasks"]["done"] == 1
+            || s["deliveries"]["failed"] != 0
+            || s["tasks"]["failed"] != 0
+    });
+    assert_eq!(s["deliveries"]["done"], 4, "{s}");
+    assert_eq!(
+        p.json(&["task", "show", task["id"].as_str().unwrap()])["evidence"],
+        "checked"
+    );
+    let general = p.json(&["thread", "show", "th1"]);
+    assert!(!general.to_string().contains("private fact"));
+}
+
+#[test]
+fn record_cannot_approve_and_revisions_preserve_history() {
+    let p = Project::new();
+    p.json(&["task", "ASK"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["pending_decisions"] == 1);
+    p.json(&["stop"]);
+    let record = p.json(&[
+        "decision",
+        "add",
+        "Use A",
+        "--task",
+        "t1",
+        "--reason",
+        "Simple",
+        "--alternative",
+        "B",
+    ]);
+    assert_eq!(record["id"], "r1");
+    p.json(&[
+        "decision",
+        "add",
+        "Use B",
+        "--supersedes",
+        "r1",
+        "--reason",
+        "Fewer retries",
+    ]);
+    assert!(
+        !p.command(&[
+            "decision",
+            "add",
+            "Use C",
+            "--supersedes",
+            "r1",
+            "--reason",
+            "Stale"
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    );
+    let records = p.json(&["decision", "list", "--task", "t1"]);
+    assert_eq!(records["records"][0]["superseded_by"], "r2");
+    assert_eq!(records["records"][1]["author"], "operator");
+    assert_eq!(records["records"][1]["thread"], record["thread"]);
+    assert_eq!(p.json(&["status"])["pending_decisions"], 1);
+    p.json(&["decision", "answer", "d1", "alpha"]);
+    assert_eq!(p.json(&["status"])["tasks"]["queued"], 1);
+}
+
+#[test]
+fn scheduled_assignment_fires_once_and_can_be_cancelled() {
+    let p = Project::new();
+    p.json(&["task", "--every-minutes", "30", "check"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 1);
+    p.db()
+        .execute("UPDATE schedules SET due=unixepoch()-1", [])
+        .unwrap();
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    p.json(&["task", "unschedule", "t1"]);
+    assert_eq!(
+        p.db()
+            .query_row("SELECT count(*) FROM schedules", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn member_question_yields_and_resumes_with_a_record() {
+    let p = Project::new();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {concurrency: 1, max_runs_per_task: 3}\nteam:\n  sam: {instructions: Consult Kim, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
+    p.json(&["task", "CONSULT_KIM"]);
+    p.json(&["start"]);
+    let b = p.until(&["task", "show", "t1"], |b| {
+        matches!(b["state"].as_str(), Some("done" | "failed"))
+    });
+    assert_eq!(b["generation"], 2, "{b}");
+    assert_eq!(b["evidence"], "Consulted");
+    assert_eq!(
+        p.json(&["task", "list"])["tasks"].as_array().unwrap().len(),
+        1
+    );
+    let records = p.json(&["decision", "list", "--task", "t1"]);
+    assert_eq!(records["records"][0]["author"], "sam");
+    let history = p.json(&["thread", "show", b["thread"].as_str().unwrap()]);
+    assert_eq!(history["messages"][1]["sender"], "kim");
+}

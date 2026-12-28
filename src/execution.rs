@@ -1,4 +1,4 @@
-use crate::{Error, events::append, jobs::Work, project::Project, team::Tools, worker};
+use crate::{Error, events::append, jobs::Claim, project::Project, team::Tools, worker};
 use rusqlite::{Transaction, params};
 use serde_json::json;
 use std::{env, path::PathBuf};
@@ -9,17 +9,16 @@ pub fn profile() -> Result<String, Error> {
         _ => Err(Error::new("execution_denied", "Use no-tools or trusted")),
     }
 }
-pub fn block(tx: &Transaction<'_>, delay: Option<i64>, role: &str) -> Result<(), Error> {
+pub fn block(tx: &Transaction<'_>, delay: Option<i64>, selector: &str) -> Result<(), Error> {
+    // Variants of the same model share provider capacity.
+    let model = selector.split('#').next().unwrap();
     // SQLite returns whole seconds. Round up so we never retry early.
     tx.execute(
-        "INSERT INTO cooldowns(route,retry_at) SELECT model,unixepoch()+?1+1 FROM role_limits WHERE role=?2
+        "INSERT INTO cooldowns(route,retry_at) VALUES(?2,unixepoch()+?1+1)
          ON CONFLICT(route) DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)",
-        params![delay,role],
+        params![delay, model],
     )?;
-    tx.execute(
-        "UPDATE supervisor SET blocked_route=(SELECT model FROM role_limits WHERE role=?1)",
-        [role],
-    )?;
+    tx.execute("UPDATE supervisor SET blocked_route=?1", [model])?;
     Ok(())
 }
 
@@ -38,11 +37,8 @@ pub fn restore(tx: &Transaction<'_>, manual: bool) -> Result<(), Error> {
         [manual],
     )?;
     if cleared == 1 {
-        tx.execute("UPDATE supervisor SET blocked_route=(SELECT route FROM cooldowns WHERE route IN (SELECT model FROM role_limits) ORDER BY route LIMIT 1)", [])?;
+        tx.execute("UPDATE supervisor SET blocked_route=(SELECT route FROM cooldowns ORDER BY route LIMIT 1)", [])?;
         append(tx, "provider.restored", json!({"manual":manual}))?;
-        if !manual {
-            append(tx, "lead.resume", json!({"source":"provider"}))?;
-        }
     } else if manual {
         return Err(Error::new(
             "provider_backoff",
@@ -52,26 +48,29 @@ pub fn restore(tx: &Transaction<'_>, manual: bool) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn directory(project: &Project, work: &Work, profile: &str) -> Result<(PathBuf, bool), Error> {
-    if let Work::Task(c) = work
-        && c.workflow.current().agent.tools == Tools::Project
-    {
-        let step = c.workflow.current();
-        let configured = if step.temporary {
-            project.team.roles.get(&step.agent.role)
-        } else {
-            project.team.agents.get(&step.name)
-        };
-        if profile != "trusted"
-            || !configured.is_some_and(|a| a.tools == Tools::Project && a.role == step.agent.role)
-        {
-            return Err(Error::new(
-                "policy_denied",
-                "Project tools require an authorized role and trusted profile",
-            ));
-        }
-        return Ok((project.root.clone(), false));
+pub fn directory(
+    project: &Project,
+    claim: &Claim,
+    profile: &str,
+) -> Result<(PathBuf, bool), Error> {
+    let step = &claim.assignment;
+    let configured = project
+        .team
+        .agents
+        .get(&step.name)
+        .ok_or_else(|| Error::new("policy_denied", "Member no longer configured"))?;
+    if configured.adapter != step.agent.adapter {
+        return Err(Error::new("policy_denied", "Adapter changed"));
     }
-    worker::prepare_lead(project)?;
-    Ok((project.state.join("lead"), true))
+    if step.agent.tools == Tools::None {
+        worker::prepare_restricted(project)?;
+        return Ok((project.state.join("restricted"), true));
+    }
+    if profile != "trusted" || configured.tools != Tools::Project {
+        return Err(Error::new(
+            "policy_denied",
+            "Member needs trusted project tools",
+        ));
+    }
+    Ok((project.root.clone(), false))
 }

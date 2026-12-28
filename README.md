@@ -2,7 +2,7 @@
 
 Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue work, close the terminal, then come back to results and a short list of decisions only you can make.
 
-One YAML file describes a project, its internal leader and its team. Noxlet schedules work, preserves decisions and passes results between agents. The agents choose how to do the work and assess its quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
+Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
 
 ## Develop locally
 
@@ -12,7 +12,7 @@ Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpe
 just run --help
 just run --version
 just check
-openspec status --change remove-legacy-runtime
+openspec status --change enable-member-collaboration
 ```
 
 `just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -24,30 +24,45 @@ Build with `just run --help`. From a directory you want to initialize, run the b
 ```sh
 noxlet init
 noxlet task "Check whether the migration plan covers interrupted writes"
-noxlet backlog
+noxlet task list
 noxlet status --json
 noxlet worker list
 ```
 
+`init` creates [noxlet.yaml](examples/team/noxlet.yaml) with two members, default recipient `author` and permission to consult or delegate to `editor`. Other commands use the nearest project root.
 
-`init` creates [noxlet.yaml](examples/team/noxlet.yaml) with one coordinator, two team members and an example workflow. Edit the file to define your team. Other commands use the nearest project root.
-
-**Breaking change:** stop an older supervisor with its original binary. Move any `noxlet.toml` aside and select a fresh `NOXLET_HOME` before initializing the YAML project. Incompatible databases are refused, never migrated or reset.
+**Breaking change (schema 16):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
 
 State lives under `~/.noxlet/projects/<project_id>/` by default. Set `NOXLET_HOME` to override `~/.noxlet`; relative values resolve from the project root. The ID is derived from the canonical root path, so moving a project selects a different database. Repeating `init` at the same path keeps its queue.
 
 ## Manage one team
 
 ```sh
-noxlet agents
-noxlet task --agent author "Welcome new members of our reading group."
-noxlet task --workflow brief "Summarize: 35 registered and 28 attended."
-noxlet goals add "Prepare a newsletter" --criteria "Include attendance and next steps"
-noxlet goals --json
-noxlet backlog
+noxlet team
+noxlet team show author
+noxlet task --to author "Welcome new members of our reading group."
+noxlet thread "Newsletter" --with author,editor
+# Use the returned thread ID in place of th1.
+noxlet send --thread th1 "35 registered, 28 attended."
+noxlet ask --thread th1 --to editor "Which detail is missing?"
+noxlet thread show th1
+noxlet task --thread th1 --to author "Draft the newsletter."
+noxlet task list
 ```
 
-These commands work offline. After configuring the [worker route](docs/cli.md#worker-route), start the supervisor. The leader plans goals and delegates unassigned tasks. In the default supervised mode, inspect `noxlet goals` before `noxlet goals approve g1`, then inspect results before `noxlet goals accept g1`. Use the actual ID. See [YAML teams](docs/cli.md#yaml-teams).
+These commands work offline. After configuring the [worker route](docs/cli.md#worker-route), start the supervisor. See [YAML teams](docs/cli.md#yaml-teams) for profiles, Markdown definitions and [member conversations](docs/cli.md#conversations).
+
+## Inspect Noxlet's own team
+
+The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/team/) use `.agents/skills/` and the existing `.opencode/skills/` directory. From the repository root, no initialization or provider access is needed for inspection:
+
+```sh
+just run config validate
+just run team show reviewer
+just run config show --effective --json
+```
+
+Choose your own models in `noxlet.local.yaml` or a user profile. See [portable configuration and skills](docs/cli.md#portable-configuration-and-skills). The bundled members have no project tools. The architect can [delegate](docs/cli.md#member-delegation) to the developer or reviewer; the developer can delegate to the reviewer. The whole request has a six-run budget and shares one worker slot. Live trials use a separate project and worker home.
 
 ## Supervise a trusted project
 
@@ -56,17 +71,17 @@ These commands work offline. After configuring the [worker route](docs/cli.md#wo
 ```sh
 noxlet start
 noxlet status
-noxlet decisions
+noxlet decision
 noxlet stop
 # If d1 is pending, inspect and answer it while stopped:
-noxlet decisions show d1
-noxlet decisions answer d1 "Check the local migration only"
+noxlet decision show d1
+noxlet decision answer d1 "Check the local migration only"
 noxlet start
-noxlet backlog
+noxlet task list
 noxlet stop
 ```
 
-Use `noxlet events --follow --after 0 --json` in a second terminal to follow the history. A question frees the worker slot for independent work. Its answer requeues only the affected task. Completed work is not replayed. An ambiguous run blocks further dispatch for the project and is reported as `needs_reconciliation`.
+Use `noxlet log --follow --after 0 --json` in a second terminal to follow the history. A question frees the worker slot for independent work. Its answer requeues only the affected task. Completed work is not replayed. An ambiguous run blocks further dispatch for the project and is reported as `needs_reconciliation`.
 
 Use `noxlet report --json` for results, handoffs and observed usage. See [recovery](docs/cli.md#retry-and-reconciliation) before retrying interrupted work.
 

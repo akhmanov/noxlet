@@ -1,0 +1,12 @@
+default_member: architect
+limits:
+  concurrency: 1
+  max_runs_per_task: 6
+  max_delegation_depth: 2
+team:
+  architect:
+    permissions: {delegate: [developer, reviewer], communicate: [developer, reviewer]}
+  developer:
+    permissions: {delegate: [reviewer], communicate: [architect, reviewer]}
+skills:
+  paths: [.opencode/skills]

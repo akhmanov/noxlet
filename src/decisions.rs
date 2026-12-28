@@ -4,8 +4,189 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, events::append, project::Project, store};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub title: String,
+    pub reason: String,
+    #[serde(default)]
+    pub alternatives: Vec<String>,
+}
+impl Record {
+    pub fn valid(&self) -> bool {
+        self.alternatives.len() <= 12
+            && [&self.title, &self.reason]
+                .into_iter()
+                .chain(&self.alternatives)
+                .all(|s| !s.trim().is_empty() && s.len() <= 2048 && !s.contains(char::is_control))
+    }
+}
+
+fn insert(
+    tx: &Transaction<'_>,
+    record: &Record,
+    author: &str,
+    task: Option<i64>,
+    thread: Option<i64>,
+    old: Option<i64>,
+    generation: Option<i64>,
+) -> Result<Value, Error> {
+    if !record.valid() {
+        return Err(Error::new(
+            "invalid_record",
+            "Expected a title, reason and up to 12 single-line alternatives",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO records(task,thread,author,title,reason,alternatives,supersedes,generation)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            task,
+            thread,
+            author,
+            record.title,
+            record.reason,
+            json!(record.alternatives).to_string(),
+            old,
+            generation
+        ],
+    )?;
+    let id = format!("r{}", tx.last_insert_rowid());
+    append(
+        tx,
+        "decision.recorded",
+        json!({"id":id,"member":author,"job":task,"thread":thread.map(|n|format!("th{n}"))}),
+    )?;
+    record_show(tx, &id)
+}
+pub fn record_member(
+    tx: &Transaction<'_>,
+    c: &crate::jobs::Claim,
+    record: &Record,
+) -> Result<Value, Error> {
+    let existing = tx.query_row(
+        "SELECT id FROM records WHERE task=?1 AND generation=?2 AND title=?3 AND reason=?4 AND alternatives=?5",
+        params![c.task,c.generation,record.title,record.reason,json!(record.alternatives).to_string()],
+        |r|r.get::<_,i64>(0),
+    ).optional()?;
+    if let Some(id) = existing {
+        return record_show(tx, &format!("r{id}"));
+    }
+    insert(
+        tx,
+        record,
+        &c.assignment.name,
+        Some(c.task),
+        Some(c.thread),
+        None,
+        Some(c.generation),
+    )
+}
+pub fn add(
+    p: &Project,
+    record: &Record,
+    task: Option<&str>,
+    thread: Option<&str>,
+    supersedes: Option<&str>,
+) -> Result<Value, Error> {
+    let mut db = store::writer(p)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let conflict = || Error::new("decision_conflict", "Unknown task or superseded decision");
+    let (task, thread, old) = if let Some(id) = supersedes {
+        tx.query_row(
+            "SELECT task,thread,id FROM records a WHERE 'r'||id=?1
+             AND NOT EXISTS(SELECT 1 FROM records WHERE supersedes=a.id)",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(conflict)?
+    } else if let Some(id) = task {
+        tx.query_row(
+            "SELECT id,thread FROM jobs WHERE 't'||id=?1 AND delivery IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, None)),
+        )
+        .optional()?
+        .ok_or_else(conflict)?
+    } else {
+        (
+            None,
+            thread
+                .map(|id| crate::conversation::thread_id(&tx, id))
+                .transpose()?,
+            None,
+        )
+    };
+    let result = insert(&tx, record, "operator", task, thread, old, None)?;
+    tx.commit()?;
+    Ok(result)
+}
+pub fn records(db: &Connection, task: Option<&str>, id: Option<&str>) -> Result<Vec<Value>, Error> {
+    let mut stmt = db.prepare(
+        "SELECT a.id,CASE WHEN j.delivery IS NULL THEN a.task END,a.thread,a.author,
+                a.title,a.reason,a.alternatives,a.supersedes,b.id,CASE WHEN j.delivery IS NOT NULL THEN a.task END
+        FROM records a LEFT JOIN records b ON b.supersedes=a.id
+        LEFT JOIN jobs j ON j.id=a.task
+        WHERE (?1 IS NULL OR (j.delivery IS NULL AND 't'||a.task=?1))
+          AND (?2 IS NULL OR 'r'||a.id=?2) ORDER BY a.id",
+    )?;
+    Ok(stmt.query_map(params![task,id],|r|Ok(json!({
+        "id":format!("r{}",r.get::<_,i64>(0)?),
+        "task":r.get::<_,Option<i64>>(1)?.map(|n|format!("t{n}")),
+        "delivery":r.get::<_,Option<i64>>(9)?.map(|n|format!("x{n}")),
+        "thread":r.get::<_,Option<i64>>(2)?.map(|n|format!("th{n}")),
+        "author":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"reason":r.get::<_,String>(5)?,
+        "alternatives":serde_json::from_str::<Value>(&r.get::<_,String>(6)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
+        "supersedes":r.get::<_,Option<i64>>(7)?.map(|n|format!("r{n}")),
+        "superseded_by":r.get::<_,Option<i64>>(8)?.map(|n|format!("r{n}"))
+    })))?.collect::<rusqlite::Result<_>>()?)
+}
+pub fn record_show(db: &Connection, id: &str) -> Result<Value, Error> {
+    records(db, None, Some(id))?
+        .pop()
+        .ok_or_else(|| Error::new("decision_not_found", "Unknown record"))
+}
+
+pub fn current(db: &Connection, thread: i64) -> Result<Vec<Value>, Error> {
+    let mut stmt = db.prepare(
+        "SELECT id,author,title,reason FROM records a WHERE thread=?1
+        AND NOT EXISTS(SELECT 1 FROM records WHERE supersedes=a.id) ORDER BY id DESC LIMIT 4",
+    )?;
+    Ok(stmt
+        .query_map([thread], |r| {
+            Ok(json!({
+                "id":format!("r{}",r.get::<_,i64>(0)?),"author":r.get::<_,String>(1)?,
+                "title":r.get::<_,String>(2)?,"reason":r.get::<_,String>(3)?
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn revision(title: &str) -> String {
     format!("{:x}", Sha256::digest(title.as_bytes()))
+}
+
+pub fn approval(
+    tx: &Transaction<'_>,
+    task: i64,
+    generation: i64,
+    title: &str,
+) -> Result<(), Error> {
+    request(
+        tx,
+        task,
+        generation,
+        title,
+        "Approve this assignment before execution?",
+        &["approve".into(), "reject".into()],
+        None,
+    )?;
+    tx.execute(
+        "UPDATE decisions SET gate=1 WHERE task=?1 AND answer IS NULL AND NOT superseded",
+        [task],
+    )?;
+    Ok(())
 }
 
 pub fn request(
@@ -24,7 +205,7 @@ pub fn request(
         params![task,generation,revision,title,question,json!(options).to_string(),recommendation],
     )?;
     let id = tx.last_insert_rowid();
-    tx.execute("UPDATE tasks SET state='waiting' WHERE id=?1", [task])?;
+    tx.execute("UPDATE jobs SET state='waiting' WHERE id=?1", [task])?;
     append(
         tx,
         "decision.requested",
@@ -35,8 +216,8 @@ pub fn request(
 pub fn list(conn: &Connection, id: Option<&str>) -> Result<Vec<Value>, Error> {
     let mut stmt=conn.prepare(
         "SELECT id,task,generation,revision,instruction,question,options,recommendation,answer,superseded,
-            (SELECT role FROM runs WHERE task=decisions.task AND generation=decisions.generation),
-            (SELECT json_group_array(comment ORDER BY id) FROM discussions WHERE decision=decisions.id)
+            (SELECT member FROM runs WHERE task=decisions.task AND generation=decisions.generation),
+            (SELECT json_group_array(comment ORDER BY id) FROM discussions WHERE decision=decisions.id),gate
          FROM decisions WHERE (?1 IS NULL AND answer IS NULL AND NOT superseded) OR 'd'||id=?1
          ORDER BY id",
     )?;
@@ -62,7 +243,8 @@ pub fn list(conn: &Connection, id: Option<&str>) -> Result<Vec<Value>, Error> {
             "options": options,
             "recommendation": r.get::<_,Option<String>>(7)?,
             "answer": answer,
-            "requester": r.get::<_,String>(10)?,
+            "requester": if r.get::<_,bool>(12)? {"operator".to_string()}else{r.get::<_,String>(10)?},
+            "approval":r.get::<_,bool>(12)?,
             "discussion":serde_json::from_str::<Value>(&r.get::<_,String>(11)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
             "state": state
         }))
@@ -94,12 +276,12 @@ pub fn discuss(project: &Project, id: &str, comment: &str) -> Result<Value, Erro
         show(&tx, id)?;
         return Err(Error::new("decision_conflict", "Discussion is closed"));
     }
+    let result = show(&tx, id)?;
     append(
         &tx,
         "decision.discussed",
-        json!({"decision_id":id,"comment_id":tx.last_insert_rowid()}),
+        json!({"decision_id":id,"comment_id":tx.last_insert_rowid(),"task_id":result["task_id"]}),
     )?;
-    let result = show(&tx, id)?;
     tx.commit()?;
     Ok(result)
 }
@@ -113,10 +295,18 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
     }
     let mut db = store::writer(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let gate: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decisions WHERE 'd'||id=?1 AND gate=1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if gate && !matches!(answer, "approve" | "reject") {
+        return Err(Error::new("invalid_answer", "Expected approve or reject"));
+    }
     let task: Option<i64> = tx
         .query_row(
             "UPDATE decisions SET answer=?2 WHERE 'd'||id=?1 AND answer IS NULL AND NOT superseded
-         AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=decisions.task AND t.state='waiting'
+         AND EXISTS(SELECT 1 FROM jobs t WHERE t.id=decisions.task AND t.state='waiting'
                     AND t.generation=decisions.generation AND t.title=decisions.instruction)
          RETURNING task",
             params![id, answer],
@@ -135,8 +325,11 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
         "decision.resolved",
         json!({"task_id":format!("t{task}"),"decision_id":id}),
     )?;
-    if tx.execute(
-        "UPDATE tasks SET state='queued' WHERE id=?1 AND NOT EXISTS(
+    if gate && answer == "reject" {
+        tx.execute("UPDATE jobs SET state='rejected' WHERE id=?1", [task])?;
+        append(&tx, "task.rejected", json!({"task_id":format!("t{task}")}))?;
+    } else if tx.execute(
+        "UPDATE jobs SET state='queued' WHERE id=?1 AND NOT EXISTS(
             SELECT 1 FROM decisions WHERE task=?1 AND answer IS NULL AND NOT superseded)",
         [task],
     )? == 1

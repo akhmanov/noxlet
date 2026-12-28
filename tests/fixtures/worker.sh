@@ -1,13 +1,68 @@
 #!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
-if [ "$2" = --help ]; then echo '--format json --model --standalone --session'; exit; fi
+if [ "$2" = --help ]; then echo '--format json --model provider/model#variant --standalone --session'; exit; fi
 test "$1 $2 $3 $4 $5" = 'run --standalone --format json --model'
-case "$6" in test/fixture|test/special) ;; *) exit 1 ;; esac
-test -z "${NOXLET_TRUSTED_PROJECT:-}${SECRET_TOKEN:-}"
+case "$6" in test/fixture|test/special|test/special#high) ;; *) exit 1 ;; esac
+case "$7" in *CHECK_ROUTE*) test "$6" = test/special#high ;; esac
+test -z "${NOXLET_TRUSTED_PROJECT:-}${SECRET_TOKEN:-}${ANTHROPIC_API_KEY:-}${NOXLET_CLAUDE_API_KEY:-}"
+case "$7" in *REQUIRE_INPUT*) case "$7" in *'"result":"checked"'*) ;; *) exit 1 ;; esac ;; esac
 payload='{"status":"completed","evidence":"checked"}'
 session=${9:-ses_$$}
-if [ "${7#*REMEMBER}" != "$7" ]; then
+case "$7" in *CAPTURE_HANG*) printf '%s' "$NOXLET_CALLER" > pending-context; mv pending-context attempt-context ;; esac
+if [ "${7#*PASS_TO_SAM}" != "$7" ]; then
+  case "$7" in *'"children"'*) ;; *) payload='{"status":"delegate","to":"sam","title":"CONSULT_KIM"}' ;; esac
+elif [ "${7#*RECORD_CHOICE}" != "$7" ]; then
+  payload='{"status":"completed","evidence":"Confirmed","decisions":[{"title":"A","reason":"Simple"},{"title":"A","reason":"Simple"}]}'
+elif [ "${7#*FAIL_RESUME}" != "$7" ]; then
+  test -z "${9:-}"
+  case "$7" in *'original content'*) ;; *) exit 1 ;; esac
+elif [ "${7#*MEMBER_POST}" != "$7" ]; then
+  if "$NOXLET_BIN" send --thread th1 --to kim forbidden; then exit 1; fi
+  if "$NOXLET_BIN" send --to sam forbidden; then exit 1; fi
+  "$NOXLET_BIN" send --to kim hello | grep -q '"sender":"sam"'
+  "$NOXLET_BIN" decision add Selected --reason Simpler | grep -q '"author":"sam"'
+elif [ "${7#*WAIT_FOR_MEMBER}" != "$7" ]; then
+  case "$7" in *'"state":"interrupted"'*) payload='{"status":"completed","evidence":"Interruption observed"}' ;; *) payload='{"status":"ask","to":"kim","text":"HANG"}' ;; esac
+elif [ "${7#*CONSULT_KIM}" != "$7" ]; then
+  case "$7" in
+    'Member: kim.'*) payload='{"status":"completed","evidence":"Kim approves"}' ;;
+    *'Kim approves'*) payload='{"status":"completed","evidence":"Consulted","decisions":[{"title":"Choose A","reason":"Fewer steps"}]}' ;;
+    *) payload='{"status":"ask","to":"kim","text":"CONSULT_KIM: Can we use A?"}' ;;
+  esac
+elif [ "${7#*FIRST_THREAD}" != "$7" ] || [ "${7#*FROM_DISCUSSION}" != "$7" ]; then
+  case "$7" in *'private fact'*) ;; *) exit 1 ;; esac
+  case "$7" in *'Hello there'*) exit 1 ;; esac
+  case "$7" in *'"instruction":"NEXT_THREAD"'*) test "${9:-}" = ses_thread ;; *'"instruction":"FIRST_THREAD"'*) test -z "${9:-}"; session=ses_thread ;; esac
+elif [ "${7#*INTERNAL_CLI}" != "$7" ]; then
+  printf '%s' "$NOXLET_CALLER" > attempt-context
+  "$NOXLET_BIN" --json team | grep -q 'editor'
+  if "$NOXLET_BIN" --json stop; then exit 1; fi
+  if "$NOXLET_BIN" --json decision answer d1 forged; then exit 1; fi
+  if "$NOXLET_BIN" --json task --to observer forbidden; then exit 1; fi
+  "$NOXLET_BIN" --json task --to editor 'child review' | grep -q '"parent":"t1"'
+  if "$NOXLET_BIN" --json task --to editor excessive; then exit 1; fi
+elif [ "${7#*CYCLE_ROOT}" != "$7" ] || [ "${7#*CYCLE_CHILD}" != "$7" ]; then
+  case "$7" in
+    *'"error":"delegation_cycle"'*) payload='{"status":"completed","evidence":"Child failure reported"}' ;;
+    'Member: editor.'*) payload='{"status":"delegate","to":"author","title":"Back to author"}' ;;
+    *) payload='{"status":"delegate","to":"editor","title":"CYCLE_CHILD"}' ;;
+  esac
+elif [ "${7#*DENIED_TARGET}" != "$7" ]; then
+  payload='{"status":"delegate","to":"observer","title":"invalid"}'
+elif [ "${7#*WAIT_REVIEW}" != "$7" ] || [ "${7#*BAD_EXIT_DELEGATE}" != "$7" ]; then
+  case "$7" in
+    *'"result":"checked"'*) payload='{"status":"completed","evidence":"Review incorporated"}' ;;
+    *'"error":"run_limit"'*|*'"error":"policy_denied"'*) payload='{"status":"completed","evidence":"Child failure reported"}' ;;
+    *) payload='{"status":"delegate","to":"editor","title":"ASK for scope"}' ;;
+  esac
+elif [ "${7#*LAZY_CATALOG}" != "$7" ]; then
+  case "$7" in *BODY_*|*SIDE_FILE*|*research*) exit 1 ;; *'.agents/skills/review/SKILL.md'*) ;; *) exit 1 ;; esac
+  grep -q 'SIDE_FILE' .agents/skills/review/references/rules.md
+elif [ "${7#*EXPLICIT_SKILL}" != "$7" ]; then
+  grep -q 'deny' opencode.json
+  case "$7" in *BODY_review*BODY_review*|*BODY_research*|*SIDE_FILE*) exit 1 ;; *BODY_review*) ;; *) exit 1 ;; esac
+elif [ "${7#*REMEMBER}" != "$7" ]; then
   test -z "${8:-}"; session=ses_stable
 elif [ "${7#*RECALL}" != "$7" ]; then
   test "${8:-} ${9:-}" = '--session ses_stable'; session=ses_stable
@@ -16,77 +71,8 @@ elif [ "${7#*SESSION_MISMATCH}" != "$7" ]; then
 elif [ "${7#*LOCAL_TOOLS}" != "$7" ]; then
   test -f noxlet.yaml
   session=ses_local
-elif [ "${7#*ASSIGN_ME}" != "$7" ]; then
-  test "$6" = test/special
-  case "$7" in
-    'Triage '*bob*) session=ses_leader; payload='{"status":"delegate","task_id":"t1","role":"bob","reason":"Specialist"}' ;;
-    'Role: bob.'*'Keep it formal.'*) grep -q deny opencode.json; session=ses_bob; payload='{"status":"completed","evidence":"Assigned to Bob"}' ;;
-    *) exit 1 ;;
-  esac
-elif [ "${7#*TEMP_TEAM}" != "$7" ]; then
-  case "$7" in
-    'Plan one '*) session=ses_leader; payload='{"status":"plan","tasks":[{"title":"Write intro","role":"author","acceptance":"Intro","depends_on":[]},{"title":"Conclude","temporary":"Summarize clearly","acceptance":"Conclusion","depends_on":[1]}]}' ;;
-    'Role: temp-'*'Write for a local audience.'*) test "$6" = test/fixture; session=ses_intro; payload='{"status":"completed","evidence":"Intro ready"}' ;;
-    'Role: temp-'*'Summarize clearly'*'Intro ready'*) session=ses_end; payload='{"status":"completed","evidence":"Summary ready"}' ;;
-    'Assess the goal'*'Summary ready'*) session=ses_leader; payload='{"status":"assessment","met":true,"summary":"Both ready"}' ;;
-    *) exit 1 ;;
-  esac
-elif [ "${7#*BRIEF_GOAL}" != "$7" ]; then
-  test "$6" = test/special
-  case "$7" in
-    'Plan one '*"Coordinate the publication."*bob*) session=ses_leader; payload='{"status":"plan","tasks":[{"title":"Compose","agent":"bob","acceptance":"One brief","depends_on":[]}]}' ;;
-    'Role: bob.'*) test -z "${8:-}"; payload='{"status":"completed","evidence":"A local brief"}' ;;
-    'Assess the goal'*'A local brief'*) test "${8:-} ${9:-}" = '--session ses_leader'; session=ses_leader; payload='{"status":"assessment","met":true,"summary":"Brief complete"}' ;;
-    *) exit 1 ;;
-  esac
-elif [ "${7#*HANDOFF}" != "$7" ] || [ "${7#*NEW_WORK}" != "$7" ]; then
-  grep -q deny opencode.json
-  case "$7" in
-    'Role: alice.'*'Keep it short.'*NEW_WORK*) test -z "${8:-}"; session=ses_other; payload='{"status":"completed","evidence":"Separate session"}' ;;
-    'Role: alice.'*'Keep it short.'*Readers*) test "${8:-} ${9:-}" = '--session ses_alice'; session=ses_alice; payload='{"status":"completed","evidence":"Brief notes"}' ;;
-    'Role: alice.'*'Write for a local audience.'*'Keep it short.'*) test "$6" = test/fixture; session=ses_alice; payload='{"status":"needs_input","question":"Who?"}' ;;
-    'Role: bob.'*'Keep it formal.'*'Brief notes'*) test "$6" = test/special; test -z "${8:-}"; session=ses_bob; payload='{"status":"completed","evidence":"Formal brief"}' ;;
-    *) exit 1 ;;
-  esac
-elif [ "${7#Plan one }" != "$7" ]; then
-  payload='{"status":"plan","tasks":[{"title":"GATHER","acceptance":"Facts","depends_on":[],"question":"Which region?"},{"title":"CONDENSE","acceptance":"Short brief","depends_on":[1]}]}'
-  case "$7" in
-    *PARALLEL_*)
-      case "$7" in *PARALLEL_sam*) who=sam ;; *) who=kim ;; esac
-      payload=$(printf '{"status":"plan","tasks":[{"title":"HANG","agent":"%s","acceptance":"Ready","depends_on":[]}]}' "$who") ;;
-    *SLOW_PLAN*) sleep 1 ;;
-    *INVALID_PLAN*) payload='{"status":"plan","tasks":[{"title":"cycle","acceptance":"bad","depends_on":[1]}]}' ;;
-  esac
-elif [ "${7#Assess the goal}" != "$7" ]; then
-  case "$7" in *'Completed city brief'*|*PARALLEL_*) payload='{"status":"assessment","met":true,"summary":"Complete"}' ;; *) exit 1 ;; esac
-elif [ "${7#Triage }" != "$7" ]; then
-  test ! -f noxlet.yaml
-  grep -q 'tool.use' opencode.json
-  grep -q 'deny' opencode.json
-  payload='{"status":"delegate","task_id":"t1","role":"sam","reason":"Ready"}'
-  case "${7#*Input: }" in
-    *URGENT*) payload='{"status":"delegate","task_id":"t2","role":"kim","reason":"Higher impact"}' ;;
-    *DEFER*) payload='{"status":"idle","reason":"Low impact"}' ;;
-    *blue*) ;;
-    *CHOICE*) payload='{"status":"ask","task_id":"t1","question":"Which color?","options":["blue","red"],"recommendation":"blue"}' ;;
-    *independent*) payload='{"status":"delegate","task_id":"t2","role":"sam","reason":"Independent"}' ;;
-    *ESCALATE*) payload='{"status":"delegate","task_id":"t1","role":"admin","reason":"Override"}' ;;
-    *UNKNOWN*) payload='{"status":"delegate","task_id":"t9","role":"kim","reason":"Other"}' ;;
-    *SELF_APPROVE*) payload='{"status":"answer","task_id":"t1","answer":"approved"}' ;;
-    *TOOL*) echo '{"type":"tool_use","sessionID":"ses_test"}' ;;
-    *SLOW*) sleep 1 ;;
-    *LIMITED*) echo '{"type":"error","error":{"statusCode":429}}'; exit 1 ;;
-  esac
 elif [ "${7#*GUIDED}" != "$7" ]; then
   case "$7" in *'First instructions'*) payload='{"status":"completed","evidence":"Original guidance used"}' ;; *) exit 1 ;; esac
-elif [ "${7#*CITY_BRIEF}" != "$7" ]; then
-  case "$7" in
-    'Role: alice.'*North*GATHER*) payload='{"status":"completed","evidence":"32000"}' ;;
-    'Role: bob.'*GATHER*32000*) payload='{"status":"completed","evidence":"Population 32000"}' ;;
-    'Role: alice.'*'Population 32000'*) payload='{"status":"completed","evidence":"Draft city brief"}' ;;
-    'Role: bob.'*'Draft city brief'*) payload='{"status":"completed","evidence":"Completed city brief"}' ;;
-    *) exit 1 ;;
-  esac
 else
   printf '%s\n' "$7" >> calls
 case "$7" in

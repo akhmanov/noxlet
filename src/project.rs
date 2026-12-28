@@ -26,16 +26,16 @@ impl Project {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
             Err(e) => return Err(e.into()),
         }
-        let project = Self::load(&root)?;
+        let project = Self::load(&root, true)?;
         fs::create_dir_all(&project.state)?;
         Ok(project)
     }
-    pub fn discover() -> Result<Self, Error> {
+    pub fn discover(load_team: bool) -> Result<Self, Error> {
         let cwd = env::current_dir()?.canonicalize()?;
         for root in cwd.ancestors() {
             reject_obsolete(root)?;
             match root.join(CONFIG).symlink_metadata() {
-                Ok(_) => return Self::load(root),
+                Ok(_) => return Self::load(root, load_team),
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             }
@@ -45,21 +45,26 @@ impl Project {
             "No noxlet.yaml found. Run `noxlet init` first.",
         ))
     }
-    fn load(root: &Path) -> Result<Self, Error> {
+    fn load(root: &Path, load_team: bool) -> Result<Self, Error> {
         let path = root.join(CONFIG);
         let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() > 256 * 1024 {
+        if !meta.is_file() || (load_team && meta.len() > 256 * 1024) {
             return Err(Error::new(
                 "invalid_config",
                 "Expected a regular noxlet.yaml up to 256 KiB",
             ));
         }
-        let team = Team::parse(&fs::read_to_string(path)?)?;
         let home = env::var_os("NOXLET_HOME")
             .filter(|p| !p.is_empty())
             .map(|p| root.join(p))
             .or_else(|| env::home_dir().map(|p| p.join(".noxlet")))
             .ok_or_else(|| Error::new("missing_home", "Set NOXLET_HOME to a local directory"))?;
+        // A broken definition must not prevent inspection or shutdown of its owner.
+        let team = if load_team {
+            Team::parse(root, &home, &fs::read_to_string(path)?)?
+        } else {
+            Team::default()
+        };
         let id = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
         Ok(Self {
             team,

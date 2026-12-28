@@ -1,59 +1,30 @@
-use crate::{Error, decisions, events::append, project::Project, store, workflow};
+use crate::{Error, assignment, events::append, project::Project, store};
 use clap::Subcommand;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[derive(Subcommand)]
-pub enum Roles {
-    List,
-    Show { name: String },
-}
-#[derive(Subcommand)]
-pub enum Workflows {
-    List,
-    Show { name: String },
-}
-pub fn roles(project: &Project, action: Option<&Roles>) -> Result<Value, Error> {
-    let roles = &project.team.roles;
-    if let Some(Roles::Show { name }) = action {
-        let r = roles
-            .get(name)
-            .ok_or_else(|| Error::new("invalid_role", "Unknown role"))?;
-        return Ok(
-            json!({"name":name,"instructions":r.instructions,"model":r.model,"session":r.session,"tools":r.tools}),
-        );
-    }
-    Ok(json!({"roles":roles.keys().map(|name|json!({"name":name})).collect::<Vec<_>>()}))
-}
-pub fn workflows(project: &Project, action: Option<&Workflows>) -> Result<Value, Error> {
-    let flows = &project.team.workflows;
-    if let Some(Workflows::Show { name }) = action {
-        let steps = flows
-            .get(name)
-            .ok_or_else(|| Error::new("invalid_workflow", "Unknown workflow"))?;
-        return Ok(json!({"name":name,"steps":steps}));
-    }
-    Ok(
-        json!({"workflows":flows.iter().map(|(name,steps)|json!({"name":name,"steps":steps})).collect::<Vec<_>>()}),
-    )
-}
-#[derive(Subcommand)]
 pub enum Config {
-    Show,
-    /// Save defaults or a role override for the next supervisor start.
+    Show {
+        #[arg(long)]
+        effective: bool,
+    },
+    /// Validate team configuration and references without starting workers.
+    Validate,
+    /// Save defaults or a member override for the next supervisor start.
     Set {
         #[arg(long)]
-        role: Option<String>,
+        member: Option<String>,
         #[arg(long, required_unless_present = "workers")]
         model: Option<String>,
-        #[arg(long,value_parser=clap::value_parser!(u8).range(1..=8))]
+        #[arg(long,conflicts_with="member",value_parser=clap::value_parser!(u8).range(1..=8))]
         workers: Option<u8>,
     },
-    /// Clear the default values or one role override.
+    /// Clear the default values or one member override.
     Reset {
         #[arg(long)]
-        role: Option<String>,
+        member: Option<String>,
     },
 }
 
@@ -66,23 +37,103 @@ pub struct Preference {
 pub struct Settings {
     #[serde(flatten)]
     pub defaults: Preference,
-    pub roles: BTreeMap<String, Preference>,
+    pub members: BTreeMap<String, Preference>,
+}
+
+impl Settings {
+    pub fn inspect(&self, project: &Project) -> Result<Value, Error> {
+        let team = &project.team;
+        let default = self.default_model()?;
+        let mut members = serde_json::Map::new();
+        for (id, a) in &team.agents {
+            let mut record = json!(a);
+            record["id"] = json!(id);
+            record["source"] = json!(team.sources.get(id).map_or("noxlet.yaml", String::as_str));
+            record["adapter"] = json!(a.adapter);
+            record["origins"] = json!(team.origins[id]);
+            let selected = self.model_override(id)?;
+            if selected.is_some() {
+                if a.adapter == "claude-code" {
+                    return Err(Error::new(
+                        "invalid_route",
+                        "Select Claude models through a profile",
+                    ));
+                }
+                let key = format!("NOXLET_{}_MODEL", id.to_ascii_uppercase());
+                record["origins"]["model"] = json!(if std::env::var_os(&key).is_some() {
+                    key.as_str()
+                } else {
+                    "saved preference"
+                });
+            } else if a.model.is_none() {
+                record["origins"]["model"] = json!(if std::env::var_os("NOXLET_MODEL").is_some() {
+                    "NOXLET_MODEL"
+                } else if self.defaults.model.is_some() {
+                    "saved preference"
+                } else {
+                    "unresolved"
+                });
+            }
+            record["model"] = json!(selected.as_ref().or(a.model.as_ref()).or(default.as_ref()));
+            members.insert(id.clone(), record);
+        }
+        let concurrency = crate::supervisor::limit(
+            "NOXLET_MAX_WORKERS",
+            self.defaults.workers.or(team.max_workers).unwrap_or(1),
+        )?;
+        let source = if std::env::var_os("NOXLET_MAX_WORKERS").is_some() {
+            "NOXLET_MAX_WORKERS"
+        } else if self.defaults.workers.is_some() {
+            "saved preference"
+        } else {
+            &team.concurrency_source
+        };
+        Ok(json!({
+            "team":members,"default_member":team.default_member,
+            "limits":{"concurrency":concurrency,"max_runs_per_task":team.max_runs,"max_delegation_depth":team.max_depth},
+            "origins":{"concurrency":source}
+        }))
+    }
+    pub fn model_override(&self, id: &str) -> Result<Option<String>, Error> {
+        match std::env::var(format!("NOXLET_{}_MODEL", id.to_ascii_uppercase())) {
+            Ok(model) if valid_model(&model) => return Ok(Some(model)),
+            Err(std::env::VarError::NotPresent) => (),
+            _ => return Err(Error::new("invalid_route", "Expected provider/model")),
+        }
+        Ok(self.members.get(id).and_then(|p| p.model.clone()))
+    }
+    pub fn default_model(&self) -> Result<Option<String>, Error> {
+        match std::env::var("NOXLET_MODEL") {
+            Ok(value) if valid_model(&value) => Ok(Some(value)),
+            Err(std::env::VarError::NotPresent) => Ok(self.defaults.model.clone()),
+            _ => Err(Error::new("invalid_route", "Expected provider/model")),
+        }
+    }
+}
+
+pub fn effective(project: &Project) -> Result<Value, Error> {
+    let prefs = if project.state.join("state.db").try_exists()? {
+        settings(&store::reader(project)?)?
+    } else {
+        Settings::default()
+    };
+    prefs.inspect(project)
 }
 
 pub fn settings(db: &Connection) -> Result<Settings, Error> {
     let mut prefs = Settings::default();
-    let mut stmt = db.prepare("SELECT role,model,workers FROM preferences")?;
+    let mut stmt = db.prepare("SELECT member,model,workers FROM preferences")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let role: String = row.get(0)?;
+        let member: String = row.get(0)?;
         let value = Preference {
             model: row.get(1)?,
             workers: row.get::<_, Option<u8>>(2)?.map(usize::from),
         };
-        if role.is_empty() {
+        if member.is_empty() {
             prefs.defaults = value;
         } else {
-            prefs.roles.insert(role, value);
+            prefs.members.insert(member, value);
         }
     }
     Ok(prefs)
@@ -90,6 +141,7 @@ pub fn settings(db: &Connection) -> Result<Settings, Error> {
 
 pub fn valid_model(model: &str) -> bool {
     !model.starts_with('-')
+        && !model.contains('#')
         && !model.contains(char::is_whitespace)
         && !model.contains(char::is_control)
         && model
@@ -98,114 +150,42 @@ pub fn valid_model(model: &str) -> bool {
 }
 
 pub fn config(project: &Project, action: Option<&Config>) -> Result<Value, Error> {
-    let role = match action {
-        Some(Config::Set { role, .. } | Config::Reset { role }) => role.as_deref(),
+    let member = match action {
+        Some(Config::Set { member, .. } | Config::Reset { member }) => member.as_deref(),
         _ => return Ok(json!(settings(&store::reader(project)?)?)),
     };
-    if role.is_some_and(|r| !workflow::valid_role(r)) {
-        return Err(Error::new("invalid_role", "Invalid role ID"));
+    if member.is_some_and(|r| !assignment::valid_id(r)) {
+        return Err(Error::new("invalid_id", "Invalid member ID"));
     }
-    let key = role.unwrap_or_default();
+    let key = member.unwrap_or_default();
     let mut db = store::writer(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(Config::Set { model, workers, .. }) = action {
+        if member.is_some_and(|id| {
+            project
+                .team
+                .agents
+                .get(id)
+                .is_none_or(|a| a.adapter != "opencode")
+        }) {
+            return Err(Error::new(
+                "invalid_route",
+                "Select an OpenCode team member",
+            ));
+        }
         if model.as_deref().is_some_and(|m| !valid_model(m)) {
             return Err(Error::new("invalid_route", "Expected provider/model"));
         }
-        tx.execute("INSERT INTO preferences(role,model,workers) VALUES(?1,?2,?3) ON CONFLICT(role) DO UPDATE SET model=coalesce(excluded.model,model),workers=coalesce(excluded.workers,workers)",params![key,model,workers])?;
+        tx.execute(
+            "INSERT INTO preferences(member,model,workers) VALUES(?1,?2,?3)
+             ON CONFLICT(member) DO UPDATE SET model=coalesce(excluded.model,model),workers=coalesce(excluded.workers,workers)",
+            params![key,model,workers],
+        )?;
     } else {
-        tx.execute("DELETE FROM preferences WHERE role=?1", [key])?;
+        tx.execute("DELETE FROM preferences WHERE member=?1", [key])?;
     }
-    append(&tx, "config.changed", json!({"role":role}))?;
+    append(&tx, "config.changed", json!({"member":member}))?;
     let result = json!(settings(&tx)?);
     tx.commit()?;
     Ok(result)
-}
-
-pub fn messages(project: &Project, target: &str, text: Option<&str>) -> Result<Value, Error> {
-    let mut db = if text.is_some() {
-        store::writer(project)?
-    } else {
-        store::reader(project)?
-    };
-    let tx = db.transaction_with_behavior(if text.is_some() {
-        TransactionBehavior::Immediate
-    } else {
-        TransactionBehavior::Deferred
-    })?;
-    let conflict = || Error::new("message_conflict", "Use lead or an active task such as t1");
-    let (task, revision) = if target == "lead" {
-        (None, None)
-    } else {
-        let (id, title, state) = tx
-            .query_row(
-                "SELECT id,title,state FROM tasks WHERE 't'||id=?1",
-                [target],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(conflict)?;
-        if text.is_some() && !matches!(state.as_str(), "queued" | "running" | "waiting") {
-            return Err(conflict());
-        }
-        (Some(id), Some(decisions::revision(&title)))
-    };
-    let result = if let Some(body) = text {
-        if body.trim().is_empty() || body.len() > 2048 || body.contains(char::is_control) {
-            return Err(Error::new(
-                "invalid_message",
-                "Use one line up to 2048 bytes",
-            ));
-        }
-        let pending:i64=tx.query_row("SELECT count(*) FROM messages WHERE task IS ?1 AND revision IS ?2 AND generation IS NULL AND round IS NULL",params![task,revision],|r|r.get(0))?;
-        if pending >= 8 {
-            return Err(Error::new(
-                "message_limit",
-                "Eight notes are already waiting for this target",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO messages(task,revision,body) VALUES(?1,?2,?3)",
-            params![task, revision, body],
-        )?;
-        let result = json!({"id":tx.last_insert_rowid(),"target":target});
-        append(&tx, "message.saved", result.clone())?;
-        result
-    } else {
-        let mut stmt=tx.prepare("SELECT id,body,generation,round,revision IS ?2 FROM messages WHERE task IS ?1 ORDER BY id")?;
-        let items=stmt.query_map(params![task,revision],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"text":r.get::<_,String>(1)?,"generation":r.get::<_,Option<i64>>(2)?,"round":r.get::<_,Option<i64>>(3)?,"current":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        json!({"target":target,"messages":items})
-    };
-    tx.commit()?;
-    Ok(result)
-}
-
-pub fn task_notes(
-    tx: &Transaction<'_>,
-    task: i64,
-    revision: &str,
-    generation: i64,
-) -> Result<Vec<String>, Error> {
-    tx.execute(
-        "UPDATE messages SET generation=?3 WHERE task=?1 AND revision=?2 AND generation IS NULL",
-        params![task, revision, generation],
-    )?;
-    let mut stmt=tx.prepare("SELECT body FROM (SELECT id,body FROM messages WHERE task=?1 AND revision=?2 ORDER BY id DESC LIMIT 8) ORDER BY id")?;
-    Ok(stmt
-        .query_map(params![task, revision], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
-pub fn lead_notes(tx: &Transaction<'_>, round: i64) -> Result<Vec<String>, Error> {
-    tx.execute("UPDATE messages SET round=?1 WHERE id IN (SELECT id FROM messages WHERE task IS NULL AND round IS NULL ORDER BY id LIMIT 8)",[round])?;
-    let mut stmt = tx.prepare("SELECT body FROM messages WHERE round=?1 ORDER BY id")?;
-    Ok(stmt
-        .query_map([round], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
 }

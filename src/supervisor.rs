@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use crate::{
     Error,
     events::append,
-    execution, jobs, lead,
+    execution, jobs,
     project::Project,
     store,
     worker::{self, Outcome, Route},
@@ -60,7 +60,7 @@ pub fn status(project: &Project) -> Result<Value, Error> {
     let mut db = store::reader(project)?;
     let tx = db.transaction()?;
     let mut result = tx.query_row(
-        "SELECT state,route,blocked_route,version,executable,owner,profile,
+        "SELECT state,route,blocked_route,adapters,owner,profile,
          (SELECT retry_at FROM cooldowns WHERE route=supervisor.blocked_route) FROM supervisor",
         [],
         |r| {
@@ -69,10 +69,9 @@ pub fn status(project: &Project) -> Result<Value, Error> {
                 "supervisor": r.get::<_,String>(0)?,
                 "route": r.get::<_,Option<String>>(1)?,
                 "blocked_route": r.get::<_,Option<String>>(2)?,
-                "version": r.get::<_,Option<String>>(3)?,
-                "executable": r.get::<_,Option<String>>(4)?,
-                "owner": r.get::<_,Option<i64>>(5)?,
-                "profile":r.get::<_,String>(6)?,"retry_at":r.get::<_,Option<i64>>(7)?
+                "adapters":serde_json::from_str::<Value>(&r.get::<_,String>(3)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
+                "owner": r.get::<_,Option<i64>>(4)?,
+                "profile":r.get::<_,String>(5)?,"retry_at":r.get::<_,Option<i64>>(6)?
             }))
         },
     )?;
@@ -81,19 +80,26 @@ pub fn status(project: &Project) -> Result<Value, Error> {
         result["supervisor"] = json!("stopped");
         result["owner"] = Value::Null;
     }
-    let mut counts = json!({"queued":0,"running":0,"waiting":0,"done":0,"failed":0,"interrupted":0,"needs_reconciliation":0});
-    let mut stmt = tx.prepare("SELECT state,count(*) FROM tasks GROUP BY state")?;
-    for pair in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        let (state, count) = pair?;
-        counts[state] = json!(count);
+    for (key, delivery) in [("tasks", false), ("deliveries", true)] {
+        let mut counts = json!({"queued":0,"running":0,"waiting":0,"blocked":0,"done":0,"failed":0,"interrupted":0,"needs_reconciliation":0});
+        let mut stmt = tx.prepare(
+            "SELECT state,count(*) FROM jobs WHERE (delivery IS NOT NULL)=?1 GROUP BY state",
+        )?;
+        for pair in stmt.query_map([delivery], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (state, n) = pair?;
+            counts[state] = json!(n);
+        }
+        if !live {
+            counts["needs_reconciliation"] = json!(
+                counts["needs_reconciliation"].as_i64().unwrap()
+                    + counts["running"].as_i64().unwrap()
+            );
+            counts["running"] = json!(0);
+        }
+        result[key] = counts;
     }
-    if !live {
-        counts["needs_reconciliation"] = json!(
-            counts["needs_reconciliation"].as_i64().unwrap() + counts["running"].as_i64().unwrap()
-        );
-        counts["running"] = json!(0);
-    }
-    result["tasks"] = counts;
     result["pending_decisions"] = json!(tx.query_row(
         "SELECT count(*) FROM decisions WHERE answer IS NULL AND NOT superseded",
         [],
@@ -102,48 +108,20 @@ pub fn status(project: &Project) -> Result<Value, Error> {
     let mut workers = vec![];
     if live {
         let mut stmt = tx.prepare(
-            "SELECT r.task,r.generation,r.pid,r.role,t.title,r.route,r.state
-                        FROM runs r JOIN tasks t ON t.id=r.task WHERE r.state='running' ORDER BY r.task",
+            "SELECT r.task,r.generation,r.pid,r.member,t.title,r.route,r.state,t.delivery,t.assignment->>'adapter'
+                        FROM runs r JOIN jobs t ON t.id=r.task WHERE r.state='running' ORDER BY r.task",
         )?;
         workers = stmt
             .query_map([], |r| {
                 Ok(json!({
-                    "task_id": format!("t{}",r.get::<_,i64>(0)?),
+                    "task_id": format!("{}{}",if r.get::<_,Option<i64>>(7)?.is_some(){"x"}else{"t"},r.get::<_,i64>(0)?),"adapter":r.get::<_,String>(8)?,
                     "generation": r.get::<_,i64>(1)?,
                     "pid": r.get::<_,i64>(2)?,
-                    "role": r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"phase":r.get::<_,String>(6)?
+                    "member": r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"phase":r.get::<_,String>(6)?
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
     }
-    let mut lead = tx
-        .query_row(
-            "SELECT id,state,task,role,reason,pid,route FROM lead_rounds ORDER BY id DESC LIMIT 1",
-            [],
-            |r| {
-                Ok(json!({
-                    "round":r.get::<_,i64>(0)?,
-                    "state":r.get::<_,String>(1)?,
-                    "task_id":r.get::<_,Option<i64>>(2)?.map(|t|format!("t{t}")),
-                    "role":r.get::<_,Option<String>>(3)?,
-                    "reason":r.get::<_,Option<String>>(4)?,
-                    "pid":r.get::<_,Option<i64>>(5)?,"model":r.get::<_,String>(6)?
-                }))
-            },
-        )
-        .optional()?
-        .unwrap_or_else(|| json!({"state":"idle","round":0}));
-    if lead["state"] == "running" || lead["state"] == "launching" {
-        if !live {
-            lead["state"] = json!("needs_reconciliation");
-        } else if lead["state"] == "running" {
-            workers.push(json!({"role":"lead","round":lead["round"],"pid":lead["pid"],"model":lead["model"],"phase":"running"}));
-        }
-    }
-    if lead["state"] != "running" {
-        lead["pid"] = Value::Null;
-    }
-    result["lead"] = lead;
     result["workers"] = json!(workers);
     Ok(result)
 }
@@ -167,9 +145,6 @@ pub fn control(project: &Project, target: &str) -> Result<Value, Error> {
     if tx.execute("UPDATE supervisor SET state=?1 WHERE state<>?1", [target])? == 1 {
         append(&tx, &format!("supervisor.{target}"), json!({}))?;
     }
-    if target == "running" {
-        append(&tx, "lead.resume", json!({}))?;
-    }
     tx.commit()?;
     if target == "stopping" {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -185,7 +160,7 @@ pub fn control(project: &Project, target: &str) -> Result<Value, Error> {
 
 pub fn start(project: &Project) -> Result<Value, Error> {
     let mut child = Command::new(env::current_exe()?)
-        .args(["run", "--json"])
+        .args(["start", "--foreground", "--json"])
         .env(BACKGROUND, "1")
         .current_dir(&project.root)
         .stdin(Stdio::null())
@@ -267,7 +242,23 @@ pub fn run(project: &Project) -> Result<(), Error> {
     });
     let profile = execution::profile()?;
     let settings = crate::operator::settings(&db)?;
-    let route = runtime.block_on(Route::probe(project, settings.defaults.model))?;
+    let team = &project.team;
+    let mut routes = std::collections::BTreeMap::new();
+    for adapter in team
+        .agents
+        .values()
+        .map(|m| m.adapter.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        routes.insert(
+            adapter,
+            runtime.block_on(Route::probe(project, &settings, adapter == "claude-code"))?,
+        );
+    }
+    let route = routes
+        .values()
+        .next()
+        .ok_or_else(|| Error::new("missing_member", "Configure at least one member"))?;
     let slots = limit(
         "NOXLET_MAX_WORKERS",
         settings
@@ -276,80 +267,38 @@ pub fn run(project: &Project) -> Result<(), Error> {
             .or(project.team.max_workers)
             .unwrap_or(1),
     )?;
-    worker::prepare_lead(project)?;
+    worker::prepare_restricted(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     jobs::recover(&tx)?;
-    lead::recover(&tx)?;
-    let mut lead_model = route.model.clone();
-    tx.execute("DELETE FROM role_limits", [])?;
-    let mut roles = std::collections::BTreeSet::from(["lead".to_owned()]);
-    roles.extend(settings.roles.keys().cloned());
-    let team = &project.team;
-    roles.extend(team.agents.keys().chain(team.roles.keys()).cloned());
-    // Include overrides for roles that may be queued after startup.
-    for (name, _) in env::vars_os() {
-        if let Some(key) = name.to_str().and_then(|s| s.strip_prefix("NOXLET_"))
-            && let Some(id) = key
-                .strip_suffix("_MODEL")
-                .or_else(|| key.strip_suffix("_LIMIT"))
-        {
-            roles.insert(id.to_ascii_lowercase());
+    tx.execute("DELETE FROM routes", [])?;
+    for (id, m) in &team.agents {
+        let selected = settings.model_override(id)?;
+        if m.adapter == "claude-code" && selected.is_some() {
+            return Err(Error::new(
+                "invalid_route",
+                "Select Claude models through a profile",
+            ));
         }
+        tx.execute("INSERT INTO routes VALUES(?1,?2)", params![id, selected])?;
     }
-    for role in roles {
-        let key = format!("NOXLET_{}", role.to_ascii_uppercase());
-        let member = if role == "lead" {
-            Some(&team.leader)
-        } else {
-            team.agents.get(&role).or_else(|| team.roles.get(&role))
-        };
-        let pref = settings
-            .roles
-            .get(&role)
-            .or_else(|| settings.roles.get(&member?.role));
-        let template_env = member.map(|a| format!("NOXLET_{}_MODEL", a.role.to_ascii_uppercase()));
-        let model = match env::var(format!("{key}_MODEL")) {
-            Ok(value) => value,
-            Err(env::VarError::NotPresent) => template_env
-                .and_then(|key| env::var(key).ok())
-                .or_else(|| pref.and_then(|p| p.model.clone()))
-                .or_else(|| member?.model.clone())
-                .unwrap_or_else(|| route.model.clone()),
-            Err(_) => return Err(Error::new("invalid_route", "Invalid model override")),
-        };
-        if !crate::operator::valid_model(&model) {
-            return Err(Error::new("invalid_route", "Expected provider/model"));
-        }
-        if role == "lead" {
-            lead_model = model.clone();
-        }
-        tx.execute(
-            "INSERT INTO role_limits VALUES (?1,?2,?3)",
-            params![
-                role,
-                limit(
-                    &format!("{key}_LIMIT"),
-                    pref.and_then(|p| p.workers).unwrap_or(slots)
-                )?
-                .min(slots) as i64,
-                model
-            ],
-        )?;
-    }
+    let adapters = routes
+        .iter()
+        .map(|(id, r)| {
+            (
+                id.to_string(),
+                json!({"version":r.version,"executable":r.executable}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
     tx.execute(
-        "UPDATE supervisor SET state='running',owner=?1,route=?2,version=?3,executable=?4,
-        profile=?5,blocked_route=(SELECT route FROM cooldowns WHERE route IN (SELECT model FROM role_limits) ORDER BY route LIMIT 1)",
-        params![
-            pid,
-            route.model,
-            route.version,
-            route.executable.to_string_lossy(),profile
-        ],
+        "UPDATE supervisor SET state='running',owner=?1,route=?2,adapters=?3,
+        profile=?4,blocked_route=(SELECT route FROM cooldowns ORDER BY route LIMIT 1)",
+        params![pid, route.model, json!(adapters).to_string(), profile],
     )?;
     append(
         &tx,
         "supervisor.running",
-        json!({"pid":pid,"route":route.model,"version":route.version}),
+        json!({"pid":pid,"route":route.model,"adapters":adapters.keys().collect::<Vec<_>>()}),
     )?;
     tx.commit()?;
     if background {
@@ -376,12 +325,23 @@ pub fn run(project: &Project) -> Result<(), Error> {
                 thread::sleep(TICK);
                 continue;
             }
-            let Some(claim) = jobs::claim(&mut db, &lead_model, team)? else {
+            let Some(claim) = jobs::claim(&mut db, team)? else {
                 thread::sleep(TICK);
                 continue;
             };
+            let Some(route) = routes.get(claim.assignment.agent.adapter.as_str()) else {
+                jobs::finish(
+                    &mut db,
+                    team,
+                    &claim,
+                    Outcome::Failed("policy_denied"),
+                    None,
+                    None,
+                )?;
+                continue;
+            };
             let (runtime, route, profile, closing) =
-                (&runtime, &route, profile.as_str(), closing.as_ref());
+                (&runtime, route, profile.as_str(), closing.as_ref());
             active.push(
                 scope.spawn(move || execute(project, runtime, route, profile, closing, claim)),
             );
@@ -400,7 +360,7 @@ pub fn run(project: &Project) -> Result<(), Error> {
     Ok(())
 }
 
-fn limit(key: &str, default: usize) -> Result<usize, Error> {
+pub fn limit(key: &str, default: usize) -> Result<usize, Error> {
     match env::var(key) {
         Err(env::VarError::NotPresent) => Ok(default),
         value => value
@@ -417,36 +377,30 @@ fn execute(
     route: &Route,
     profile: &str,
     closing: &AtomicBool,
-    claim: jobs::Work,
+    claim: jobs::Claim,
 ) -> Result<(), Error> {
     let _entered = runtime.enter();
     let mut db = store::writer(project)?;
-    let (role, task, generation, round) = match &claim {
-        jobs::Work::Lead(r) => ("lead".to_owned(), None, None, Some(r.id)),
-        jobs::Work::Task(c) => (c.role.clone(), Some(c.task), Some(c.generation), None),
-    };
-    let model: String = db.query_row(
-        "SELECT model FROM role_limits WHERE role=?1",
-        [&role],
-        |r| r.get(0),
-    )?;
+    let model = &claim.route;
+    let finish =
+        |db: &mut Connection, outcome| jobs::finish(db, &project.team, &claim, outcome, None, None);
+    if model.is_empty() || model.starts_with('#') {
+        return finish(&mut db, Outcome::Failed("missing_model"));
+    }
+    if model.contains('#') && !route.variants {
+        return finish(&mut db, Outcome::Failed("unsupported_effort"));
+    }
     let (dir, restricted) = match execution::directory(project, &claim, profile) {
         Ok(v) => v,
         Err(_) => {
-            return jobs::finish(
-                &mut db,
-                &claim,
-                Outcome::Failed("policy_denied"),
-                None,
-                None,
-            );
+            return finish(&mut db, Outcome::Failed("policy_denied"));
         }
     };
     if stopping(&db, closing)? {
-        return jobs::finish(&mut db, &claim, Outcome::Interrupted, None, None);
+        return finish(&mut db, Outcome::Interrupted);
     }
     let started = Instant::now();
-    let scope = crate::team::session_scope(project, &claim, &model, restricted);
+    let scope = crate::team::session_scope(&claim, restricted);
     let resume = if let Some(key) = &scope
         && route.resume
     {
@@ -459,25 +413,36 @@ fn execute(
     } else {
         None
     };
-    let Ok(child) = route.spawn(project, &claim, &dir, &model, resume.as_deref()) else {
-        return jobs::finish(
-            &mut db,
-            &claim,
-            Outcome::Failed("launch_failed"),
-            None,
-            None,
-        );
+    let channel = if restricted {
+        None
+    } else {
+        match crate::collaboration::Channel::new() {
+            Ok(c) => Some(c),
+            Err(_) => return finish(&mut db, Outcome::Failed("channel_failed")),
+        }
+    };
+    let Ok(child) = route.spawn(
+        project,
+        &claim,
+        &dir,
+        model,
+        resume.as_deref(),
+        channel.as_ref(),
+    ) else {
+        return finish(&mut db, Outcome::Failed("launch_failed"));
     };
     jobs::launched(&mut db, &claim, child.id().unwrap())?;
     let (stop, cancel) = oneshot::channel();
-    let handle = runtime.spawn(worker::observe(
-        child,
-        cancel,
-        matches!(claim, jobs::Work::Lead(_)),
-        restricted,
-    ));
+    let handle = runtime.spawn(worker::observe(child, cancel, route.claude, restricted));
     let mut drain = None;
     while !handle.is_finished() {
+        if let Some(channel) = &channel
+            && !closing.load(Ordering::Acquire)
+        {
+            channel.serve(&mut db, &project.team, &claim, || {
+                handle.is_finished() || closing.load(Ordering::Acquire)
+            })?;
+        }
         if stopping(&db, closing)?
             && drain.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1)
         {
@@ -486,6 +451,7 @@ fn execute(
         }
         thread::sleep(TICK);
     }
+    drop(channel);
     let (mut outcome, session, usage) =
         runtime
             .block_on(handle)
@@ -500,9 +466,15 @@ fn execute(
     {
         outcome = Outcome::Failed("session_conflict");
     }
-    db.execute("INSERT INTO observations(task,generation,round,role,route,elapsed_ms,input_tokens,output_tokens,cost) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![task,generation,round,role,model,started.elapsed().as_millis() as i64,usage.input,usage.output,usage.cost])?;
+    db.execute(
+        "INSERT INTO observations(task,generation,adapter,member,route,elapsed_ms,input_tokens,output_tokens,cost)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![claim.task,claim.generation,claim.assignment.agent.adapter,claim.assignment.name,
+            model,started.elapsed().as_millis() as i64,usage.input,usage.output,usage.cost],
+    )?;
     jobs::finish(
         &mut db,
+        &project.team,
         &claim,
         outcome,
         session.as_deref(),

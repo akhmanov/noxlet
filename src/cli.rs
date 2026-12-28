@@ -1,7 +1,9 @@
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
-use crate::{Error, decisions, events, goals, operator, project::Project, store, supervisor};
+use crate::{
+    Error, conversation, decisions, events, operator, project::Project, store, supervisor,
+};
 
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -19,84 +21,130 @@ enum Command {
     Init,
     /// Show the nearest project's local state.
     Status,
-    /// Show the project's coordinator and named team.
-    Agents,
-    /// Queue a task, optionally choosing an agent, a role template or a workflow.
+    /// List team members or inspect a member's execution settings.
+    Team {
+        #[command(subcommand)]
+        action: Option<TeamAction>,
+    },
+    /// Queue an assignment or inspect and recover work.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Task {
-        title: String,
-        #[arg(long,conflicts_with_all=["role","workflow"])]
-        agent: Option<String>,
-        #[arg(long, conflicts_with = "workflow")]
-        role: Option<String>,
+        #[command(subcommand)]
+        action: Option<TaskAction>,
+        #[arg(required = true)]
+        title: Option<String>,
         #[arg(long)]
-        workflow: Option<String>,
+        to: Option<String>,
+        #[arg(long)]
+        skill: Option<String>,
+        #[arg(long)]
+        thread: Option<String>,
+        /// Start only after these earlier tasks finish successfully.
+        #[arg(long, value_delimiter = ',', conflicts_with = "every_minutes")]
+        after: Vec<String>,
+        /// Require an explicit operator approval before the first launch.
+        #[arg(long, conflicts_with = "every_minutes")]
+        require_approval: bool,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=525600))]
+        every_minutes: Option<u32>,
     },
-    /// List or inspect YAML roles.
-    Roles {
+    /// Address members or post context to a discussion.
+    Send(Message),
+    /// Queue a question for one member and return its message ID.
+    Ask(Message),
+    /// Start or inspect a discussion and manage subscriptions.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
+    Thread {
         #[command(subcommand)]
-        action: Option<operator::Roles>,
-    },
-    /// List or inspect project workflows.
-    Workflows {
-        #[command(subcommand)]
-        action: Option<operator::Workflows>,
+        action: Option<ThreadAction>,
+        #[arg(required = true)]
+        title: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        with: Vec<String>,
     },
     /// Inspect or save model and concurrency preferences.
     Config {
         #[command(subcommand)]
         action: Option<operator::Config>,
     },
-    /// Leave guidance for a task ID or the next lead round.
-    Message { target: String, text: String },
-    /// Read guidance history for a task ID or lead.
-    Messages { target: String },
-    /// Inspect task results and resource usage.
+    /// Inspect results and resource usage.
     Report,
-    /// Confirm termination of a lost coordinator round while stopped.
-    ReconcileLead {
-        round: i64,
+    /// Supervise in the background or run in the current terminal.
+    Start {
         #[arg(long)]
-        confirm_stopped: bool,
+        foreground: bool,
     },
-    /// List or add local goals.
-    Goals {
-        #[command(subcommand)]
-        action: Option<goals::Goal>,
-    },
-    /// Supervise project workers in the foreground.
-    Run,
-    /// Start a background supervisor and wait for recovery.
-    Start,
     /// Prevent new assignments without stopping active runs.
     Pause,
     /// Resume admission of queued tasks.
     Resume,
     /// Drain the active run and stop the supervisor.
     Stop,
-    /// Inspect or recover queued work.
-    Backlog {
-        #[command(subcommand)]
-        action: Option<Backlog>,
-    },
     /// Inspect project workers.
     #[command(subcommand)]
     Worker(Worker),
-    /// Follow committed project events.
-    Events {
-        #[arg(long, required = true)]
+    /// Inspect or follow project events.
+    Log {
+        #[arg(long, short)]
         follow: bool,
         #[arg(long)]
         after: Option<i64>,
+        #[command(flatten)]
+        filter: events::Filter,
     },
-    /// Inspect human decisions or follow their events.
-    Decisions {
+    /// Inspect operator questions and record or revisit team decisions.
+    Decision {
         #[command(subcommand)]
         action: Option<Decision>,
     },
 }
+#[derive(clap::Args)]
+struct Message {
+    text: String,
+    /// Repeat a submission safely with the same project-local key.
+    #[arg(long)]
+    key: Option<String>,
+    #[arg(long, value_delimiter = ',')]
+    to: Vec<String>,
+    #[arg(long, conflicts_with = "task")]
+    thread: Option<String>,
+    #[arg(long)]
+    task: Option<String>,
+}
+#[derive(Subcommand)]
+enum ThreadAction {
+    List,
+    Show { id: String },
+    Subscribe { id: String, member: String },
+    Unsubscribe { id: String, member: String },
+}
+
+#[derive(Subcommand)]
+enum TeamAction {
+    Show { id: String },
+}
 
 #[derive(Subcommand)]
 enum Decision {
+    /// Record a choice, not an operator approval.
+    Add {
+        title: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        alternative: Vec<String>,
+        #[arg(long, conflicts_with = "thread")]
+        task: Option<String>,
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long,conflicts_with_all=["thread","task"])]
+        supersedes: Option<String>,
+    },
+    /// Inspect durable records including superseded choices.
+    List {
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// Append a comment without resolving the question.
     Discuss { id: String, comment: String },
     /// Inspect a pending or historical question.
@@ -111,9 +159,18 @@ enum Decision {
 }
 
 #[derive(Subcommand)]
-enum Backlog {
+enum TaskAction {
+    List,
+    Show {
+        id: String,
+    },
+    Unschedule {
+        id: String,
+    },
     /// Restart a failed or interrupted task in a fresh attempt.
-    Retry { id: String },
+    Retry {
+        id: String,
+    },
     /// Resolve a stopped ambiguous attempt by exact generation.
     Reconcile {
         id: String,
@@ -131,58 +188,163 @@ enum Worker {
 }
 
 impl Cli {
+    fn print(&self, value: serde_json::Value) {
+        if self.json {
+            println!("{value}");
+        } else {
+            println!("{value:#}");
+        }
+    }
+
     pub fn run(&self) -> Result<(), Error> {
+        if let Some(context) = std::env::var_os("NOXLET_CALLER") {
+            use crate::collaboration::{Request, call};
+            let request = match &self.command {
+                Command::Team { action: None } => Request::Team,
+                Command::Task {
+                    title: Some(title),
+                    action: None,
+                    thread: None,
+                    every_minutes: None,
+                    after,
+                    require_approval: false,
+                    to: Some(to),
+                    skill: None,
+                } if after.is_empty() => Request::Task {
+                    title: title.clone(),
+                    to: to.clone(),
+                },
+                Command::Send(m)
+                    if m.to.len() == 1
+                        && m.task.is_none()
+                        && m.thread.is_none()
+                        && m.key.is_none() =>
+                {
+                    Request::Send {
+                        to: m.to[0].clone(),
+                        text: m.text.clone(),
+                    }
+                }
+                Command::Decision {
+                    action:
+                        Some(Decision::Add {
+                            title,
+                            reason,
+                            alternative,
+                            task: None,
+                            thread: None,
+                            supersedes: None,
+                        }),
+                } if alternative.is_empty() => Request::Decide {
+                    title: title.clone(),
+                    reason: reason.clone(),
+                },
+                _ if context.len() < 65 => {
+                    return Err(Error::new("stale_attempt", "Invalid member context"));
+                }
+                _ => {
+                    return Err(Error::new(
+                        "member_denied",
+                        "This operation is unavailable to members",
+                    ));
+                }
+            };
+            let result = call(context.to_str().unwrap_or_default(), request)?;
+            println!("{result}");
+            return Ok(());
+        }
         let project = match self.command {
             Command::Init => Project::init()?,
-            _ => Project::discover()?,
+            Command::Stop
+            | Command::Status
+            | Command::Pause
+            | Command::Worker(_)
+            | Command::Report
+            | Command::Task {
+                action:
+                    Some(
+                        TaskAction::List
+                        | TaskAction::Show { .. }
+                        | TaskAction::Unschedule { .. }
+                        | TaskAction::Reconcile { .. },
+                    ),
+                ..
+            }
+            | Command::Thread {
+                action:
+                    Some(
+                        ThreadAction::Show { .. }
+                        | ThreadAction::List
+                        | ThreadAction::Unsubscribe { .. },
+                    ),
+                ..
+            }
+            | Command::Log { .. }
+            | Command::Decision { .. } => Project::discover(false)?,
+            _ => Project::discover(true)?,
         };
         match &self.command {
-            Command::Agents => {
-                let team = &project.team;
+            Command::Team { action } => {
+                let effective = operator::effective(&project)?;
+                let members = effective["team"].as_object().unwrap();
+                let selected = match action {
+                    Some(TeamAction::Show { id }) => Some(members.get(id).ok_or_else(|| {
+                        Error::new("unknown_member", format!("Unknown member {id}"))
+                    })?),
+                    None => None,
+                };
                 if self.json {
-                    println!("{}", json!(team));
+                    if let Some(row) = selected {
+                        println!("{row}");
+                    } else {
+                        println!("{effective}");
+                    }
                 } else {
-                    for (id, a) in std::iter::once(("leader", &team.leader))
-                        .chain(team.agents.iter().map(|(id, a)| (id.as_str(), a)))
+                    for row in members
+                        .values()
+                        .filter(|r| selected.is_none_or(|s| r["id"] == s["id"]))
                     {
                         println!(
-                            "{id}  {}  {}  {}",
-                            a.role,
-                            a.model.as_deref().unwrap_or("default"),
-                            json!(a.session).as_str().unwrap()
+                            "{}  {}  {}  {}  {}",
+                            row["id"].as_str().unwrap(),
+                            row["adapter"].as_str().unwrap(),
+                            row["model"].as_str().unwrap_or("unresolved"),
+                            row["effort"].as_str().unwrap_or("—"),
+                            row["source"].as_str().unwrap()
                         );
+                        if selected.is_some() {
+                            println!("Sources: {}", row["origins"]);
+                            println!("Delegation: {}", row["permissions"]["delegate"]);
+                            println!("Communication: {}", row["permissions"]["communicate"]);
+                            if let Some(skills) = row["skills"].as_object() {
+                                for (name, skill) in skills {
+                                    println!("Skill {name}: {}", skill["source"].as_str().unwrap());
+                                }
+                            }
+                            println!("{}", row["instructions"].as_str().unwrap());
+                        }
                     }
                 }
             }
-            Command::Roles { action } => {
-                let result = operator::roles(&project, action.as_ref())?;
+            Command::Config {
+                action: Some(operator::Config::Validate),
+            } => {
+                let effective = operator::effective(&project)?;
+                let count = effective["team"].as_object().unwrap().len();
                 if self.json {
-                    println!("{result}");
-                } else if let Some(text) = result["instructions"].as_str() {
-                    println!("{}\n{text}", result["name"].as_str().unwrap());
+                    println!("{}", json!({"valid":true,"members":count}));
                 } else {
-                    for role in records(&result, "roles") {
-                        println!("{}", role["name"].as_str().unwrap());
-                    }
+                    println!("Valid configuration: {count} members");
                 }
             }
-            Command::Workflows { action } => {
-                let result = operator::workflows(&project, action.as_ref())?;
+            Command::Config {
+                action: Some(operator::Config::Show { effective: true }),
+            } => {
+                let value = operator::effective(&project)?;
                 if self.json {
-                    println!("{result}");
+                    println!("{value}");
                 } else {
-                    for flow in records(&result, "workflows") {
-                        let name = flow["name"].as_str().unwrap();
-                        let steps = flow["steps"].as_array().unwrap();
-                        println!(
-                            "{name}  {}",
-                            steps
-                                .iter()
-                                .map(|s| s.as_str().unwrap())
-                                .collect::<Vec<_>>()
-                                .join(" → ")
-                        );
-                    }
+                    println!("{value:#}");
                 }
             }
             Command::Config { action } => {
@@ -194,7 +356,7 @@ impl Cli {
                         "Saved preferences (applied at startup; environment overrides take priority)"
                     );
                     for (name, row) in std::iter::once(("Default", &result)).chain(
-                        result["roles"]
+                        result["members"]
                             .as_object()
                             .unwrap()
                             .iter()
@@ -210,87 +372,221 @@ impl Cli {
                     }
                 }
             }
-            Command::Message { target, text } => {
-                let result = operator::messages(&project, target, Some(text))?;
+            Command::Send(m) | Command::Ask(m) => {
+                let result = conversation::send(
+                    &project,
+                    m.thread.as_deref(),
+                    m.task.as_deref(),
+                    &m.to,
+                    &m.text,
+                    matches!(self.command, Command::Ask(_)),
+                    m.key.as_deref(),
+                )?;
                 if self.json {
-                    println!("{result}");
+                    self.print(result);
                 } else {
                     println!(
-                        "Saved guidance #{} for {target}. Applies to future runs only.",
-                        result["id"]
+                        "{} · {} → {}",
+                        result["id"].as_str().unwrap(),
+                        result["thread"].as_str().unwrap(),
+                        result["recipients"]
                     );
                 }
             }
-            Command::Messages { target } => {
-                let result = operator::messages(&project, target, None)?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    for m in records(&result, "messages") {
-                        let state = if m["current"] == false {
-                            "superseded"
-                        } else if m["round"].is_number() || m["generation"].is_number() {
-                            "captured"
-                        } else {
-                            "not captured"
-                        };
-                        println!("#{} [{state}] {}", m["id"], m["text"].as_str().unwrap());
+            Command::Thread {
+                action,
+                title,
+                with,
+            } => {
+                let value = match action {
+                    None => conversation::new_thread(&project, title.as_deref().unwrap(), with)?,
+                    Some(ThreadAction::List) => conversation::list(&store::reader(&project)?)?,
+                    Some(ThreadAction::Show { id }) => conversation::show(&project, id)?,
+                    Some(ThreadAction::Subscribe { id, member }) => {
+                        conversation::subscribe(&project, id, member, true)?
                     }
+                    Some(ThreadAction::Unsubscribe { id, member }) => {
+                        conversation::subscribe(&project, id, member, false)?
+                    }
+                };
+                if self.json {
+                    self.print(value);
+                } else if value["threads"].is_array() {
+                    for row in records(&value, "threads") {
+                        println!(
+                            "{}  {}  ({} messages)",
+                            row["id"].as_str().unwrap(),
+                            row["title"].as_str().unwrap(),
+                            row["messages"]
+                        );
+                    }
+                } else if let Some(title) = value["title"].as_str() {
+                    println!("{} · {title}", value["id"].as_str().unwrap());
+                    if let Some(messages) = value["messages"].as_array() {
+                        for m in messages {
+                            println!(
+                                "{} {}: {}",
+                                m["id"].as_str().unwrap(),
+                                m["sender"].as_str().unwrap(),
+                                m["text"].as_str().unwrap()
+                            );
+                        }
+                        for d in value["deliveries"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|d| d["state"] != "done")
+                        {
+                            println!(
+                                "{} {}: {} {}",
+                                d["id"].as_str().unwrap(),
+                                d["member"].as_str().unwrap(),
+                                d["state"].as_str().unwrap(),
+                                d["error"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                } else {
+                    self.print(value);
                 }
             }
             Command::Task {
+                action: None,
                 title,
-                role,
-                workflow,
-                agent,
+                to,
+                skill,
+                thread,
+                every_minutes,
+                after,
+                require_approval,
             } => {
+                let options = store::Intake {
+                    every: *every_minutes,
+                    after,
+                    approval: *require_approval,
+                };
                 let task = store::enqueue(
                     &project,
-                    title,
-                    workflow.as_deref(),
-                    role.as_deref(),
-                    agent.as_deref(),
+                    title.as_deref().unwrap(),
+                    to.as_deref(),
+                    skill.as_deref(),
+                    thread.as_deref(),
+                    options,
                 )?;
                 if self.json {
-                    println!("{}", json!(task));
+                    self.print(json!(task));
                 } else {
-                    println!("Queued {}: {}", task.id, task.title);
+                    println!(
+                        "{} · {} → {} [{}]: {}",
+                        task.id, task.thread, task.assignment.name, task.state, task.title
+                    );
                 }
             }
-            Command::ReconcileLead {
-                round,
-                confirm_stopped,
-            } => {
-                let result = store::reconcile_lead(&project, *round, *confirm_stopped)?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    println!("Released lead round {round}.");
+            Command::Task {
+                action: Some(action),
+                ..
+            } => match action {
+                TaskAction::List => {
+                    let tasks = supervisor::backlog(&project)?;
+                    if self.json {
+                        self.print(json!({"project_id":project.id,"tasks":tasks}));
+                    } else if tasks.is_empty() {
+                        println!("No tasks.");
+                    } else {
+                        for t in tasks {
+                            println!("{}  {}  {}  {}", t.id, t.state, t.assignment.name, t.title);
+                            if !t.blocked_by.is_empty() {
+                                println!("  Blocked by: {}", t.blocked_by.join(", "));
+                            }
+                        }
+                    }
                 }
-            }
-            Command::Backlog {
-                action: Some(Backlog::Retry { id }),
-            } => {
-                let value = store::recover(&project, id, None, false)?;
-                if self.json {
-                    println!("{value}");
-                } else {
-                    println!("Queued {id} for retry.");
+                TaskAction::Show { id } => {
+                    let task = supervisor::backlog(&project)?
+                        .into_iter()
+                        .find(|t| t.id == *id)
+                        .ok_or_else(|| Error::new("unknown_task", "Unknown task"))?;
+                    if self.json {
+                        self.print(json!(task));
+                    } else {
+                        println!(
+                            "{} · {} → {} [{}]: {}",
+                            task.id, task.thread, task.assignment.name, task.state, task.title
+                        );
+                        println!("Generation: {}", task.generation);
+                        if let Some(parent) = task.parent {
+                            println!("Parent: {parent}");
+                        }
+                        if !task.blocked_by.is_empty() {
+                            println!("Blocked by: {}", task.blocked_by.join(", "));
+                        }
+                        if let Some(detail) = task.error.or(task.evidence) {
+                            println!("{detail}");
+                        }
+                    }
                 }
-            }
-            Command::Backlog {
+                TaskAction::Unschedule { id } => self.print(store::unschedule(&project, id)?),
+                TaskAction::Retry { id } => self.print(store::recover(&project, id, None, false)?),
+                TaskAction::Reconcile {
+                    id,
+                    generation,
+                    confirm_stopped,
+                } => self.print(store::recover(
+                    &project,
+                    id,
+                    Some(*generation),
+                    *confirm_stopped,
+                )?),
+            },
+            Command::Decision {
                 action:
-                    Some(Backlog::Reconcile {
-                        id,
-                        generation,
-                        confirm_stopped,
+                    Some(Decision::Add {
+                        title,
+                        reason,
+                        alternative,
+                        task,
+                        thread,
+                        supersedes,
                     }),
             } => {
-                let value = store::recover(&project, id, Some(*generation), *confirm_stopped)?;
+                let record = decisions::Record {
+                    title: title.clone(),
+                    reason: reason.clone(),
+                    alternatives: alternative.clone(),
+                };
+                let result = decisions::add(
+                    &project,
+                    &record,
+                    task.as_deref(),
+                    thread.as_deref(),
+                    supersedes.as_deref(),
+                )?;
                 if self.json {
-                    println!("{value}");
+                    self.print(result);
                 } else {
-                    println!("{id}: {}", value["state"].as_str().unwrap());
+                    println!("{} · {title}", result["id"].as_str().unwrap());
+                }
+            }
+            Command::Decision {
+                action: Some(Decision::List { task }),
+            } => {
+                let rows = decisions::records(&store::reader(&project)?, task.as_deref(), None)?;
+                if self.json {
+                    self.print(json!({"records":rows}));
+                } else if rows.is_empty() {
+                    println!("No records.");
+                } else {
+                    for r in rows {
+                        println!(
+                            "{}  {}  {}",
+                            r["id"].as_str().unwrap(),
+                            r["author"].as_str().unwrap(),
+                            r["title"].as_str().unwrap()
+                        );
+                        if let Some(id) = r["superseded_by"].as_str() {
+                            println!("  Superseded by {id}");
+                        }
+                    }
                 }
             }
             Command::Report => {
@@ -305,14 +601,7 @@ impl Cli {
                             task["state"].as_str().unwrap(),
                             task["title"].as_str().unwrap()
                         );
-                        for key in [
-                            "goal_id",
-                            "acceptance",
-                            "workflow",
-                            "step",
-                            "result",
-                            "error",
-                        ] {
+                        for key in ["parent", "thread", "member", "result", "error"] {
                             if let Some(value) = task[key].as_str() {
                                 println!("  {key}: {value}");
                             }
@@ -328,7 +617,7 @@ impl Cli {
                         };
                         println!(
                             "{} ({})  {} runs, {} ms, tokens in/out: {}/{}, reported cost: {}",
-                            usage["role"].as_str().unwrap(),
+                            usage["member"].as_str().unwrap(),
                             usage["model"].as_str().unwrap(),
                             usage["runs"],
                             usage["elapsed_ms"],
@@ -339,55 +628,7 @@ impl Cli {
                     }
                 }
             }
-            Command::Goals { action } => {
-                let result = goals::goals(&project, action.as_ref())?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    for goal in records(&result, "goals") {
-                        println!(
-                            "{}  {}\n  Criteria: {}",
-                            goal["id"].as_str().unwrap(),
-                            goal["title"].as_str().unwrap(),
-                            goal["criteria"].as_str().unwrap()
-                        );
-                        if let Some(state) = goal["state"].as_str() {
-                            println!(
-                                "  {state} · {} · priority {}",
-                                goal["autonomy"].as_str().unwrap(),
-                                goal["priority"]
-                            );
-                            if let Some(plan) = goal["plan"].as_array() {
-                                for (i, item) in plan.iter().enumerate() {
-                                    println!(
-                                        "  {}. {} — {}",
-                                        i + 1,
-                                        item["title"].as_str().unwrap_or_default(),
-                                        item["agent"]
-                                            .as_str()
-                                            .or_else(|| item["role"].as_str())
-                                            .unwrap_or("workflow or temporary agent")
-                                    );
-                                }
-                            }
-                            if let Some(summary) = goal["assessment"].as_str() {
-                                println!("  {summary}");
-                            }
-                            if let Some(action) = match state {
-                                "plan_pending" | "task_pending" => Some("approve"),
-                                "result_pending" => Some("accept"),
-                                _ => None,
-                            } {
-                                println!(
-                                    "  Next: noxlet goals {action} {}",
-                                    goal["id"].as_str().unwrap()
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            Command::Decisions {
+            Command::Decision {
                 action: Some(Decision::Discuss { id, comment }),
             } => {
                 let result = decisions::discuss(&project, id, comment)?;
@@ -397,13 +638,26 @@ impl Cli {
                     println!("Added comment to {id}. Decision still pending.");
                 }
             }
-            Command::Events { after, .. } => {
-                return events::follow(&project, *after, false, self.json);
+            Command::Log {
+                after,
+                follow,
+                filter,
+            } => {
+                return events::log(&project, *after, false, self.json, *follow, filter);
             }
-            Command::Decisions {
+            Command::Decision {
                 action: Some(Decision::Subscribe { after }),
-            } => return events::follow(&project, *after, true, self.json),
-            Command::Decisions { action: None } => {
+            } => {
+                return events::log(
+                    &project,
+                    *after,
+                    true,
+                    self.json,
+                    true,
+                    &events::Filter::default(),
+                );
+            }
+            Command::Decision { action: None } => {
                 let pending = decisions::list(&store::reader(&project)?, None)?;
                 if self.json {
                     println!("{}", json!({"project_id":project.id,"decisions":pending}));
@@ -420,17 +674,22 @@ impl Cli {
                     }
                 }
             }
-            Command::Decisions {
+            Command::Decision {
                 action: Some(Decision::Show { id }),
             } => {
-                let d = decisions::show(&store::reader(&project)?, id)?;
+                let db = store::reader(&project)?;
+                let d = if id.starts_with('r') {
+                    decisions::record_show(&db, id)?
+                } else {
+                    decisions::show(&db, id)?
+                };
                 if self.json {
                     println!("{d}");
                 } else {
                     println!("{d:#}");
                 }
             }
-            Command::Decisions {
+            Command::Decision {
                 action: Some(Decision::Answer { id, answer }),
             } => {
                 let d = decisions::answer(&project, id, answer)?;
@@ -440,15 +699,18 @@ impl Cli {
                     println!("Resolved {id}.");
                 }
             }
-            Command::Run => {
+            Command::Start { foreground: true } => {
                 supervisor::run(&project)?;
                 if self.json && std::env::var_os("NOXLET_BACKGROUND_CHILD").is_none() {
                     println!("{}", json!({"supervisor":"stopped"}));
                 }
             }
-            Command::Start | Command::Pause | Command::Resume | Command::Stop => {
+            Command::Start { foreground: false }
+            | Command::Pause
+            | Command::Resume
+            | Command::Stop => {
                 let state = match self.command {
-                    Command::Start => supervisor::start(&project)?,
+                    Command::Start { .. } => supervisor::start(&project)?,
                     Command::Pause => supervisor::control(&project, "paused")?,
                     Command::Resume => supervisor::control(&project, "running")?,
                     _ => supervisor::control(&project, "stopping")?,
@@ -465,7 +727,7 @@ impl Cli {
                     println!("{}", json!({"project_id": project.id}));
                 } else {
                     println!("Initialized project {}", project.id);
-                    println!("Edit noxlet.yaml, then run `noxlet agents` to inspect the team.");
+                    println!("Edit noxlet.yaml, then run `noxlet team` to inspect the team.");
                 }
             }
             Command::Status => {
@@ -488,42 +750,7 @@ impl Cli {
                         }
                     }
                     println!("Profile: {}", state["profile"].as_str().unwrap());
-                    let lead = &state["lead"];
-                    if lead["round"] != 0 {
-                        println!(
-                            "Lead round {}: {} {} {} {}",
-                            lead["round"],
-                            lead["state"].as_str().unwrap(),
-                            lead["task_id"].as_str().unwrap_or_default(),
-                            lead["role"].as_str().unwrap_or_default(),
-                            lead["reason"].as_str().unwrap_or_default()
-                        );
-                    }
-                }
-            }
-            Command::Backlog { action: None } => {
-                let tasks = supervisor::backlog(&project)?;
-                if self.json {
-                    println!("{}", json!({"project_id": project.id, "tasks": tasks}));
-                } else if tasks.is_empty() {
-                    println!("No tasks.");
-                } else {
-                    println!("ID\tSTATE\tTITLE");
-                    for task in tasks {
-                        println!("{}\t{}\t{}", task.id, task.state, task.title);
-                        if let Some(id) = task.goal_id {
-                            println!("  Goal: {id}");
-                        }
-                        if !task.blocked_by.is_empty() {
-                            println!("  Blocked by: {}", task.blocked_by.join(", "));
-                        }
-                        if let Some(flow) = task.workflow {
-                            println!("  Agent: {}", flow.step);
-                        }
-                        if let Some(detail) = task.evidence.or(task.error) {
-                            println!("  {detail}");
-                        }
-                    }
+                    println!("Deliveries: {}", state["deliveries"]);
                 }
             }
             Command::Worker(Worker::List) => {
@@ -535,18 +762,9 @@ impl Cli {
                     println!("No active workers.");
                 } else {
                     for worker in workers {
-                        if worker["role"] == "lead" {
-                            println!(
-                                "Lead round {}  {} (PID {})",
-                                worker["round"],
-                                worker["model"].as_str().unwrap_or_default(),
-                                worker["pid"]
-                            );
-                            continue;
-                        }
                         println!(
                             "{} {} attempt {} (PID {})  {}  {}",
-                            worker["role"].as_str().unwrap(),
+                            worker["member"].as_str().unwrap(),
                             worker["task_id"].as_str().unwrap(),
                             worker["generation"],
                             worker["pid"],

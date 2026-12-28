@@ -1,21 +1,22 @@
+mod assignment;
 mod cli;
+mod collaboration;
+mod conversation;
 mod decisions;
 mod events;
 mod execution;
-mod goals;
 mod jobs;
-mod lead;
 mod operator;
 mod project;
+mod skills;
 mod store;
 mod supervisor;
 mod team;
 mod worker;
-mod workflow;
 
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -54,7 +55,40 @@ impl From<rusqlite::Error> for Error {
 }
 
 fn main() -> ExitCode {
-    let cli = match cli::Cli::try_parse() {
+    let mut args = std::env::args_os().collect::<Vec<_>>();
+    let index = if args.get(1).is_some_and(|s| s == "--json") {
+        2
+    } else {
+        1
+    };
+    if let Some(first) = args.get(index).and_then(|s| s.to_str()) {
+        if let Some(id) = first.strip_prefix('@').map(str::to_owned) {
+            args.splice(index..=index, ["send".into(), "--to".into(), id.into()]);
+        } else if !first.starts_with('-')
+            && first != "help"
+            && cli::Cli::command().find_subcommand(first).is_none()
+            && !matches!(
+                first,
+                "agents"
+                    | "roles"
+                    | "goals"
+                    | "workflows"
+                    | "backlog"
+                    | "events"
+                    | "run"
+                    | "decisions"
+                    | "message"
+                    | "messages"
+                    | "initiatives"
+                    | "missions"
+                    | "findings"
+                    | "reconcile-lead"
+            )
+        {
+            args.insert(index, "send".into());
+        }
+    }
+    let cli = match cli::Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {
             let json = std::env::args_os()

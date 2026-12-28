@@ -1,0 +1,381 @@
+use crate::{Error, events::append, jobs::Claim, project::Project, store, team::Team};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn invalid(message: &str) -> Error {
+    Error::new("invalid_message", message)
+}
+pub fn create(tx: &Transaction<'_>, title: &str) -> Result<i64, Error> {
+    tx.execute("INSERT INTO threads(title) VALUES(?1)", [title])?;
+    Ok(tx.last_insert_rowid())
+}
+pub fn thread_id(db: &Connection, id: &str) -> Result<i64, Error> {
+    db.query_row("SELECT id FROM threads WHERE 'th'||id=?1", [id], |r| {
+        r.get(0)
+    })
+    .optional()?
+    .ok_or_else(|| Error::new("unknown_thread", format!("Unknown thread {id}")))
+}
+pub fn join(tx: &Transaction<'_>, thread: i64, member: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT OR IGNORE INTO participants(thread,member) VALUES(?1,?2)",
+        params![thread, member],
+    )?;
+    Ok(())
+}
+pub fn new_thread(project: &Project, title: &str, members: &[String]) -> Result<Value, Error> {
+    if title.trim().is_empty() || title.len() > 512 || title.contains(char::is_control) {
+        return Err(invalid("Invalid thread title"));
+    }
+    let mut db = store::writer(project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = create(&tx, title)?;
+    for member in members {
+        project.team.step(member)?;
+        join(&tx, id, member)?;
+    }
+    append(&tx, "thread.created", json!({"thread":format!("th{id}")}))?;
+    tx.commit()?;
+    Ok(json!({"id":format!("th{id}"),"title":title}))
+}
+pub fn subscribe(project: &Project, id: &str, member: &str, enabled: bool) -> Result<Value, Error> {
+    if enabled {
+        project.team.step(member)?;
+    }
+    let mut db = store::writer(project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let thread = thread_id(&tx, id)?;
+    if enabled {
+        join(&tx, thread, member)?;
+    }
+    let value = json!({"thread":id,"member":member,"subscribed":enabled});
+    if tx.execute(
+        "UPDATE participants SET subscribed=?3 WHERE thread=?1 AND member=?2 AND subscribed<>?3",
+        params![thread, member, enabled],
+    )? == 1
+    {
+        append(&tx, "thread.subscription", value.clone())?;
+    }
+    tx.commit()?;
+    Ok(value)
+}
+pub fn list(db: &Connection) -> Result<Value, Error> {
+    let mut s=db.prepare("SELECT id,title,(SELECT count(*) FROM posts WHERE thread=threads.id) FROM threads ORDER BY id")?;
+    let rows = s
+        .query_map([], |r| {
+            Ok(json!({
+                "id":format!("th{}",r.get::<_,i64>(0)?),
+                "title":r.get::<_,String>(1)?,"messages":r.get::<_,i64>(2)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"threads":rows}))
+}
+pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
+    let mut conn = store::reader(project)?;
+    let db = conn.transaction()?;
+    let owner = db.query_row("SELECT owner FROM supervisor", [], |r| r.get(0))?;
+    let live = crate::supervisor::occupied(project, owner)?;
+    let thread = thread_id(&db, id)?;
+    let title: String = db.query_row("SELECT title FROM threads WHERE id=?1", [thread], |r| {
+        r.get(0)
+    })?;
+    let mut s =
+        db.prepare("SELECT member,subscribed FROM participants WHERE thread=?1 ORDER BY member")?;
+    let people = s
+        .query_map([thread], |r| {
+            Ok(json!({"member":r.get::<_,String>(0)?,"subscribed":r.get::<_,bool>(1)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut s =
+        db.prepare("SELECT id,sender,kind,body,reply_to FROM posts WHERE thread=?1 ORDER BY id")?;
+    let messages = s
+        .query_map([thread], read_message)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut s=db.prepare("SELECT id,delivery,member,state,error,generation FROM jobs WHERE thread=?1 AND delivery IS NOT NULL ORDER BY id")?;
+    let deliveries=s.query_map([thread],|r|{
+        let state:String=r.get(3)?;
+        Ok(json!({"id":format!("x{}",r.get::<_,i64>(0)?),"message":format!("m{}",r.get::<_,i64>(1)?),
+            "member":r.get::<_,String>(2)?,"state":if !live && state=="running" {"needs_reconciliation"}else{&state},
+            "error":r.get::<_,Option<String>>(4)?,"generation":r.get::<_,i64>(5)?}))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(
+        json!({"id":id,"title":title,"participants":people,"messages":messages,"deliveries":deliveries}),
+    )
+}
+
+fn read_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id":format!("m{}",r.get::<_,i64>(0)?),"sender":r.get::<_,String>(1)?,
+        "kind":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,
+        "reply_to":r.get::<_,Option<i64>>(4)?.map(|n|format!("m{n}"))
+    }))
+}
+pub fn history(
+    db: &Connection,
+    thread: i64,
+    task: i64,
+    revision: &str,
+) -> Result<Vec<Value>, Error> {
+    let mut s=db.prepare("SELECT id,sender,kind,body,reply_to FROM posts WHERE thread=?1 AND (revision IS NULL OR (revision=?2 AND scope=?3)) ORDER BY id DESC LIMIT 16")?;
+    let mut rows = s.query_map(params![thread, revision, task], read_message)?;
+    let mut bytes = 0;
+    let mut result = Vec::new();
+    for item in &mut rows {
+        let item = item?;
+        bytes += item.to_string().len();
+        if bytes > 32768 {
+            break;
+        }
+        result.push(item);
+    }
+    result.reverse();
+    Ok(result)
+}
+
+pub fn send(
+    project: &Project,
+    thread: Option<&str>,
+    task: Option<&str>,
+    to: &[String],
+    text: &str,
+    ask: bool,
+    key: Option<&str>,
+) -> Result<Value, Error> {
+    let mut db = store::writer(project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let fingerprint = crate::decisions::revision(&json!([thread, task, to, text, ask]).to_string());
+    if let Some(key) = key {
+        if key.is_empty() || key.len() > 128 || key.contains(char::is_control) {
+            return Err(invalid("Invalid message key"));
+        }
+        if let Some((id, hash)) = tx
+            .query_row(
+                "SELECT id,request_hash FROM posts WHERE request_key=?1",
+                [format!("operator:{key}")],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            if hash != fingerprint {
+                return Err(Error::new(
+                    "message_conflict",
+                    "Key already used for a different message",
+                ));
+            }
+            return receipt(&tx, id);
+        }
+    }
+    let mut note = None;
+    let th = if let Some(id) = task {
+        let (th, title, scope): (i64, String, i64) = tx
+            .query_row(
+                "SELECT thread,title,id FROM jobs WHERE delivery IS NULL AND 't'||id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| invalid("Unknown task"))?;
+        note = Some((scope, crate::decisions::revision(&title)));
+        th
+    } else if let Some(id) = thread {
+        thread_id(&tx, id)?
+    } else {
+        tx.execute(
+            "INSERT OR IGNORE INTO threads(title,general) VALUES('General',1)",
+            [],
+        )?;
+        tx.query_row("SELECT id FROM threads WHERE general=1", [], |r| r.get(0))?
+    };
+    let mut targets = to.iter().cloned().collect::<BTreeSet<_>>();
+    if targets.is_empty() && (ask || (thread.is_none() && task.is_none())) {
+        targets.insert(project.team.recipient(None)?.name);
+    }
+    let msg = Post {
+        thread: th,
+        text,
+        ask,
+        targets,
+        note,
+    };
+    let result = post(&tx, &project.team, None, msg)?;
+    if let Some(key) = key {
+        tx.execute(
+            "UPDATE posts SET request_key=?1,request_hash=?2 WHERE 'm'||id=?3",
+            params![
+                format!("operator:{key}"),
+                fingerprint,
+                result["id"].as_str()
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(result)
+}
+
+fn receipt(db: &Connection, id: i64) -> Result<Value, Error> {
+    let raw: String = db.query_row(
+        "SELECT data FROM events WHERE type='message.sent' AND data->>'id'=?1",
+        [format!("m{id}")],
+        |r| r.get(0),
+    )?;
+    serde_json::from_str(&raw).map_err(|_| invalid("Invalid receipt"))
+}
+
+struct Post<'a> {
+    thread: i64,
+    text: &'a str,
+    ask: bool,
+    targets: BTreeSet<String>,
+    note: Option<(i64, String)>,
+}
+
+pub fn member_post(
+    tx: &Transaction<'_>,
+    team: &Team,
+    c: &Claim,
+    to: &str,
+    text: &str,
+    ask: bool,
+) -> Result<Value, Error> {
+    crate::collaboration::validate(tx, c)?;
+    if !crate::collaboration::contacts(team, c)
+        .iter()
+        .any(|id| id == to)
+    {
+        return Err(Error::new("recipient_denied", "Communication denied"));
+    }
+    post(
+        tx,
+        team,
+        Some(c),
+        Post {
+            thread: c.thread,
+            text,
+            ask,
+            targets: BTreeSet::from([to.to_owned()]),
+            note: None,
+        },
+    )
+}
+
+fn post(
+    tx: &Transaction<'_>,
+    team: &Team,
+    caller: Option<&Claim>,
+    msg: Post<'_>,
+) -> Result<Value, Error> {
+    let Post {
+        thread,
+        text,
+        ask,
+        targets,
+        note,
+    } = msg;
+    if text.trim().is_empty() || text.len() > 4096 || text.contains(char::is_control) {
+        return Err(invalid("Use one line up to 4096 bytes"));
+    }
+    if ask && targets.len() != 1 {
+        return Err(invalid("Address a question to one member"));
+    }
+    let mut recipients = targets.clone();
+    // A subscription is to operator posts, never to replies or private member requests.
+    if caller.is_none() && !ask && note.is_none() {
+        let mut stmt =
+            tx.prepare("SELECT member FROM participants WHERE thread=?1 AND subscribed")?;
+        for id in stmt.query_map([thread], |r| r.get::<_, String>(0))? {
+            recipients.insert(id?);
+        }
+    }
+    let kind = if ask { "question" } else { "message" };
+    let sender = caller.map_or("operator", |c| &c.assignment.name);
+    let key = caller.map(|c| {
+        crate::decisions::revision(&json!([c.task, c.generation, kind, targets, text]).to_string())
+    });
+    if let Some(k) = &key
+        && let Some(id) = tx
+            .query_row("SELECT id FROM posts WHERE request_key=?1", [k], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+    {
+        return receipt(tx, id);
+    }
+    let available = if let Some(c) = caller {
+        crate::collaboration::remaining(tx, c.task, team)? - i64::from(ask)
+    } else {
+        team.max_runs as i64
+    };
+    if recipients.len() as i64 > available {
+        return Err(Error::new("run_limit", "Not enough calls for recipients"));
+    }
+    for id in &recipients {
+        team.step(id)?;
+    }
+    let (scope, revision) = note.unzip();
+    tx.execute(
+        "INSERT INTO posts(thread,sender,kind,body,origin,generation,revision,request_key,scope)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            thread,
+            sender,
+            kind,
+            text,
+            caller.map(|c| c.task),
+            caller.map(|c| c.generation),
+            revision,
+            key,
+            scope
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    let mut root = if let Some(c) = caller {
+        Some(tx.query_row(
+            "SELECT coalesce(root,id) FROM jobs WHERE id=?1",
+            [c.task],
+            |r| r.get::<_, i64>(0),
+        )?)
+    } else {
+        None
+    };
+    for target in &recipients {
+        join(tx, thread, target)?;
+        tx.execute(
+            "INSERT INTO jobs(thread,title,assignment,delivery,subscribed,root,max_runs,max_depth)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                thread,
+                text,
+                team.step(target)?,
+                id,
+                !targets.contains(target),
+                root,
+                team.max_runs,
+                team.max_depth
+            ],
+        )?;
+        let job = tx.last_insert_rowid();
+        root.get_or_insert(job);
+        if ask && let Some(c) = caller {
+            tx.execute("UPDATE jobs SET waiting_for=?2 WHERE id=?1", [c.task, job])?;
+        }
+    }
+    let mut value = json!({"id":format!("m{id}"),"thread":format!("th{thread}"),"sender":sender,"kind":kind,"recipients":recipients});
+    if let Some(job) = scope.or_else(|| caller.map(|c| c.task)) {
+        value["job"] = json!(job);
+    }
+    crate::events::append_returning(tx, "message.sent", value)
+}
+
+pub fn reply(tx: &Transaction<'_>, c: &Claim, text: &str) -> Result<(), Error> {
+    let Some(cause) = c.delivery else {
+        return Ok(());
+    };
+    tx.execute("INSERT INTO posts(thread,sender,kind,body,reply_to,origin,generation) VALUES(?1,?2,'reply',?3,?4,?5,?6)",params![c.thread,c.assignment.name,text,cause,c.task,c.generation])?;
+    append(
+        tx,
+        "message.reply",
+        json!({"id":format!("m{}",tx.last_insert_rowid()),"thread":format!("th{}",c.thread),"reply_to":format!("m{cause}"),"member":c.assignment.name}),
+    )
+}

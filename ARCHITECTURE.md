@@ -1,24 +1,39 @@
 # Architecture and invariants
 
-One Cargo package provides a CLI and a per-project supervisor. A human, script or external agent submits commands through the CLI. The internal leader is a worker with a constrained proposal protocol.
+One Cargo package provides a CLI and a per-project supervisor. A human, script or external agent submits commands through the CLI. Direct tasks require no coordinator.
+
+## Boundaries
+
+The [collaboration design](openspec/changes/enable-member-collaboration/design.md) moves planning, moderation and quality decisions into member instructions and skills. The runtime owns caller authority, limits, durable tasks, threads, messages, waits and revisable decisions. Adapters launch tools and manage native sessions. A member can use multiple independent contexts. A session is never the sole record of an agreement. A future transport must use the same operations and authority checks as the CLI.
 
 ## Project and persistence
 
-- `project.rs` discovers the nearest `noxlet.yaml` and derives the state directory from the canonical root. `team.rs` resolves the leader, roles, agents and workflows. `operator.rs` stores local route preferences and scoped guidance.
+- `project.rs` discovers the nearest `noxlet.yaml` and derives the state directory from the canonical root. `team.rs` resolves profiles, Markdown and inline members. `operator.rs` stores local route preferences.
+- `team.rs` combines user, project and local execution settings. `skills.rs` reads catalog metadata, validates names and activates an explicitly requested skill at intake. Project tools remain subject to the separate operator grant. State-only commands such as `status` and `stop` resolve project identity without parsing mutable team or skill files.
 - `store.rs` initializes only an empty SQLite database from `schema.sql`. Readers and writers require the current version. Initialization and stopped recovery take the supervisor lock. An incompatible database stays in place.
 - Commit transitions and their events together. Never hold a transaction over a worker call or a stream write. `events.rs` orders notifications by project-local sequence. Clients resume after the last processed sequence and deduplicate by project and sequence.
 
 ## From instruction to result
 
-1. A direct assignment pins resolved steps. For unassigned tasks, `lead.rs` offers a bounded window. The leader can delegate to an offered member, ask a question or wait. Revalidate the snapshot before dispatch. An unchanged idle window needs no new call.
-2. `goals.rs` stores priority, roster, cycle, plan, approvals and assessment on the goal. The leader proposes up to eight tasks. Validate all assignments and earlier prerequisites before inserting any task. A stale round cannot plan or assess a reopened cycle. A continuous goal can schedule its next cycle when it goes idle.
-3. `supervisor.rs` owns admission under an exclusive OS lock. `run` and `start` share recovery and scheduling. `jobs.rs` claims an eligible step and generation under the same write serialization as pause and stop. A running member cannot be assigned twice. The project limit includes the leader. A provider cooldown survives restart.
-4. Record launch intent before spawning a process. `execution.rs` checks the pinned tool request against the loaded team and operator profile. The leader and tool-denied members run in a separate directory with a tool-deny policy. A trusted project worker runs as the same user at the root; this is not OS isolation.
-5. `worker.rs` probes the OpenCode adapter, clears inherited environment variables, bounds output and drains both pipes. Require a consistent session, valid terminal payload and successful exit. Fence result writes by active generation and workflow or by leader round and snapshot. Do not retain raw provider output, credentials or private reasoning in events.
-6. `workflow.rs` passes outputs in order. The last output becomes the task result. Dependents receive completed prerequisite results. Agents decide how to perform domain work and assess quality. `decisions.rs` binds questions to instructions and generations; one conditional answer wins, even offline. A changed instruction requires fresh guidance.
+1. `store.rs` resolves explicit, default or sole membership before intake. An ambiguous request writes nothing. Pin instructions and requested execution settings in the same transaction as the queue event. `jobs.rs` applies operator overrides at claim time; the attempt route drives launch, session reuse, cooldown and reporting. Variants share a model cooldown.
+2. `assignment.rs` stores one resolved member per job. A job executes either a task or one delivery. They share the scheduler, not public identities. Task prerequisites reference earlier successful tasks. A due schedule advances atomically with creation of its next assignment.
+3. `supervisor.rs` owns admission under an exclusive OS lock. Foreground and background modes share recovery and scheduling. `jobs.rs` claims work under the same write serialization as pause and stop. A running member cannot be assigned twice. A provider cooldown survives restart.
+4. Record launch intent before spawning a process. `execution.rs` checks the pinned tool request against the loaded member and operator profile. A trusted project worker runs as the same user at the root; tool-denied members run in a separate directory.
+5. `worker.rs` probes the configured OpenCode and Claude Code adapters, clears inherited variables, bounds output and drains both pipes. Require consistent session identity, a valid terminal payload and successful exit. Fence result writes by generation and assignment. Never retain raw provider output, credentials or private reasoning in events.
+6. `decisions.rs` binds questions to instructions and generations; one conditional operator answer wins, even offline. An approval gate survives instruction changes and requires a fresh answer. A decision record has its own identity and supersession chain. It cannot satisfy a gate.
+
+## Conversation delivery
+
+Thread subscriptions wake members only on operator message events. Replies never wake subscribers, and a direct answer resumes only the waiting caller. This prevents a single reply from triggering duplicate work or a cascade of new calls. Commit the message and unique recipient deliveries together. A project-local client key identifies a repeat request; changed content with that key is a conflict.
 
 Store session mappings with the accepted transition. Scope reuse by identity, effective model, instructions and policy, plus task, revision and retry for per-task members. Durable results, answers and guidance are available independently of session reuse.
 
+## Member delegation
+
+`collaboration.rs` admits child requests from a tool-enabled member's attempt-local loopback channel or a valid terminal delegation payload. The supervisor supplies the sender and project. A fresh random capability lives in the worker environment and supervisor memory only. The CLI routes member calls before project discovery. The channel is closed at attempt completion and never grants operator operations. This is a protocol boundary within trusted same-user execution, not a sandbox.
+
+Check ownership, revision, generation and pinned versus loaded recipients under the same immediate transaction as child insertion. Recheck the delegation chain at dispatch. Never delegate back to a member already in the chain. Count all generations across the root request and reserve one invocation per queued, waiting or blocked task. A terminal delegation commits a single child and a blocked parent together. Only that child's terminal transition or stopped reconciliation can release the wait. CLI-queued independent children are committed immediately and do not block the caller.
+
 ## Recovery
 
-Pause stops new claims. Stop closes admission, drains briefly and interrupts owned children. A lost owner or unconfirmed exit blocks admission until the operator verifies termination and confirms the exact generation or round while stopped. A PID alone is insufficient. Reconciliation and retry are separate actions. Never replay a completed task on restart.
+Pause stops new claims. Stop closes admission, drains briefly and interrupts owned children. A lost owner or unconfirmed exit blocks admission until the operator verifies termination and confirms the exact generation while stopped. A PID alone is insufficient. Reconciliation and retry are separate actions. Never replay a completed task on restart.

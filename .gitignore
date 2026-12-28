@@ -2,6 +2,7 @@
 /.tools/
 /.worktrees/
 /.noxlet/local/
+/noxlet.local.yaml
 .env
 .env.*
 !.env.example

@@ -1,12 +1,12 @@
 # Product direction
 
-Noxlet is a local tool for giving work to AI agents and following the result from a terminal. Start with one task or describe a goal and let the team plan the work.
+Noxlet is a local, CLI-first orchestrator for teams of AI agents. Give a member work, follow the result and decide how much of the process to delegate. This page describes the target. See [the CLI reference](docs/cli.md) for what works today.
 
 ## Product boundary
 
-The operator can be a person, an external agent or a script. Each project has one internal leader and a declarative team. A role is a reusable template; an agent has an identity, instructions and session history. The operator owns goal activation, priority and autonomy. The leader proposes tasks, delegates and assesses progress. Noxlet schedules work, carries results, records decisions and enforces limits. Agents own domain tools and judgments about quality.
+The operator can be a person, an external agent or a script. Noxlet schedules work, delivers messages and results, preserves decisions and enforces operator limits. The team decides how to do the work. A coordinator is an ordinary member with instructions and permissions. A default recipient gains no additional authority.
 
-Writing a brief and developing an application use the same queue. A named assignment can run without a coordination round. The leader is a logical member, not a continuously running model. Projects are managed individually; no registry or global pool is required.
+Writing a brief and developing an application use the same queue. Instructions and reusable skills describe research, review, Git operations or any other domain process. A member can decide disputed points and report them for one request, then consult the operator first for another. Mandatory restrictions require enforcement at the operation boundary.
 
 ## First outcome
 
@@ -17,19 +17,20 @@ Queue two analysis tasks. One needs a human answer. The other finishes. Disconne
 | Term | Meaning |
 | --- | --- |
 | Project | One configured root with its own supervisor and runtime state. One project can span several repositories. |
-| Goal | Optional desired outcome and success criteria. |
-| Leader | The project coordinator. It runs on demand, with no tool access. |
-| Task | A standalone instruction or one part of a goal plan, with optional prerequisites. |
+| Team | The project's named participants, without a required hierarchy. |
+| Member | A stable identity with instructions and permissions, independent of model and process. |
+| Profile | Reusable adapter, model and optional effort settings. |
+| Task | An assignment with a result, optionally linked to a parent and prerequisites. |
+| Thread | A durable discussion, independent of any adapter session. |
+| Message | Information addressed to participants; a question requires a correlated answer. |
 | Run | One process attempt at one step. A retry creates a new generation. |
-| Role | Reusable defaults for instructions, skills, model, tools and session strategy. |
-| Agent | A named team member or a temporary participant in one assignment. |
-| Workflow | An ordered sequence of agents. Each receives the preceding outputs. |
-| Decision | A question bound to a task revision and attempt. One operator answer resolves it. |
+| Skill | Reusable instructions and resources for a process. |
+| Decision | A project record with authorship, rationale and links to prior decisions. Recording a choice does not grant authorization. |
 | Event | A durable observation about a committed transition, with a project-local sequence. |
 
 ## Operator model
 
-- **Goals.** The operator sets priority and can stop or reopen work. A finite goal can be accepted. A continuous goal goes idle between cycles until a scheduled or explicit wakeup.
-- **Autonomy.** Supervised work requires plan and result approval. In manual mode the operator also releases each subsequent task. Autonomous work can finish without approval. Questions always wait for an answer.
-- **History.** Decisions, results and events survive restart. Runtime sessions supplement that record. Guidance and discussion do not authorize actions.
-- **Authority.** Project tools require an operator grant and an eligible role. The runtime validates process completion, not the quality of the deliverable. A provider throttle suspends admission without switching accounts or models.
+- **Routing.** Explicit recipient, then `default_member`, then a sole member. Ambiguity is an error. Routing costs no model calls.
+- **Communication.** Addressing or a subscription can wake a member. A thread post alone does not wake the group. Waiting releases capacity.
+- **History.** SQLite retains work and decisions across restarts. A project skill can curate knowledge into existing documentation. Technical sessions supplement the history.
+- **Authority.** Project tools require an operator grant and an eligible member. The runtime validates process completion, not deliverable quality. A provider throttle suspends admission without switching accounts or models.

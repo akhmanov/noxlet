@@ -11,6 +11,7 @@ This is the standalone Noxlet repository. Answer in the user's language; write c
 
 ## Execute
 
+- Develop Noxlet with Noxlet when a slice permits. Start with an external coordinator and a pinned controlling binary, a separate `NOXLET_HOME` and an isolated candidate. Record the member, route, calls, interventions and independently verified outcome. Keep trial credentials and transcripts out of the repository. See [the trial plan](ROADMAP.md#first-team-trial).
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branches and setup. OpenSpec is the development backlog. Do not equate the project's OpenSpec workflow with a requirement for Noxlet users.
 - Use `openspec-propose`, `openspec-explore`, `openspec-continue-change`, `openspec-apply-change` and `openspec-archive-change` as appropriate. For an implementation request work through the agreed scope, updating task checkboxes as outcomes are demonstrated. Stop for unresolved product choices or a concrete blocker; continue independent work if possible.
 - Read [TESTS.md](TESTS.md) before choosing checks. Reproduce failure before a fix. Use isolated temporary state and fixture workers. Never run real agents, spend provider credits, write outside the requested project, push, merge, publish or deploy without authorization. The future product's policies do not grant development permissions.

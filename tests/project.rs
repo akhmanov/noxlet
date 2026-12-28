@@ -44,6 +44,11 @@ fn obsolete_contracts_are_rejected_without_resetting_data() {
         &["findings", "t1"],
         &["missions"],
         &["initiatives"],
+        &["agents"],
+        &["goals"],
+        &["workflows"],
+        &["roles"],
+        &["task", "--agent", "author", "example"],
         &["roles", "add", "writer", "text"],
         &["backlog", "add", "task"],
     ] {
@@ -55,7 +60,7 @@ fn obsolete_contracts_are_rejected_without_resetting_data() {
         .join(project["project_id"].as_str().unwrap())
         .join("state.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
-    for version in [0, 2, 12] {
+    for version in [0, 2, 12, 13, 14, 15] {
         conn.pragma_update(None, "user_version", version).unwrap();
         let before = fs::read(&db).unwrap();
         for cmd in ["init", "status", "stop"] {
@@ -76,15 +81,12 @@ fn new_project_defaults_to_one_yaml_team() {
     assert!(root.join("noxlet.yaml").is_file());
     assert!(!root.join("noxlet.toml").exists());
     assert_eq!(
-        json(root, root, &["agents", "--json"])["leader"]["role"],
-        "coordinator"
+        json(root, root, &["team", "--json"])["default_member"],
+        "author"
     );
-    fs::write(root.join("noxlet.yaml"), "roles: {}\n").unwrap();
+    fs::write(root.join("noxlet.yaml"), "team: {}\n").unwrap();
     json(root, root, &["init", "--json"]);
-    assert_eq!(
-        json(root, root, &["agents", "--json"])["leader"]["role"],
-        "coordinator"
-    );
+    assert!(json(root, root, &["team", "--json"])["leader"].is_null());
 }
 
 #[test]
@@ -99,7 +101,7 @@ fn reinit_preserves_config_and_identity() {
     assert!(!root.join(".noxlet").exists());
     let config = root.join("noxlet.yaml");
     assert!(config.is_file());
-    let edits = "# operator configuration\nautonomy: manual\n";
+    let edits = "# operator configuration\nlimits: {concurrency: 1}\n";
     fs::write(&config, edits).unwrap();
     let again = json(temp.path(), &root, &["init", "--json"]);
     assert_eq!(again["project_id"], id);
@@ -113,7 +115,8 @@ fn status_discovers_nearest_project_and_never_initializes() {
     let inner = home.join("nested");
     let child = inner.join("child");
     fs::create_dir_all(&child).unwrap();
-    let missing = error(home, &child, &["status", "--json"]);
+    // The checkout itself is a Noxlet project. Use a read-only lookup above it.
+    let missing = error(home, Path::new("/"), &["status", "--json"]);
     assert_eq!(missing["error"]["code"], "project_not_found");
     assert!(!home.join("state").exists());
     let outer = json(home, home, &["init", "--json"]);
@@ -183,9 +186,9 @@ fn offline_backlog_survives_reinit_and_reports_stopped_state() {
     json(home, home, &["init", "--json"]);
     let second = json(home, home, &["--json", "task", "Second"]);
     assert_ne!(task["id"], second["id"]);
-    let backlog = json(home, home, &["backlog", "--json"]);
+    let backlog = json(home, home, &["task", "list", "--json"]);
     assert_eq!(backlog["tasks"], serde_json::json!([task, second]));
-    let human = run(home, home, &["backlog"]);
+    let human = run(home, home, &["task", "list"]);
     assert!(human.status.success());
     assert!(human.stderr.is_empty());
     assert!(String::from_utf8(human.stdout).unwrap().contains(title));
@@ -198,7 +201,7 @@ fn offline_backlog_survives_reinit_and_reports_stopped_state() {
     assert_eq!(workers["workers"], serde_json::json!([]));
     let other = sandbox();
     json(other.path(), home, &["init", "--json"]);
-    let isolated = json(other.path(), home, &["backlog", "--json"]);
+    let isolated = json(other.path(), home, &["task", "list", "--json"]);
     assert_eq!(isolated["tasks"], serde_json::json!([]));
 }
 
@@ -217,7 +220,7 @@ fn task_and_event_commit_or_roll_back_together() {
     assert_eq!(task["id"], id);
     conn.execute_batch("CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'rejected'); END;").unwrap();
     error(home, home, &["task", "second", "--json"]);
-    let backlog = json(home, home, &["backlog", "--json"]);
+    let backlog = json(home, home, &["task", "list", "--json"]);
     assert_eq!(backlog["tasks"], serde_json::json!([task]));
 }
 
