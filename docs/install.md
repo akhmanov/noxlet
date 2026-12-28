@@ -11,7 +11,7 @@ The [tap](https://github.com/akhmanov/homebrew-tap) compiles the development bra
 
 ## Prebuilt archives
 
-These are development candidates, not a stable release. Sign in to GitHub and open [Check and build](https://github.com/akhmanov/noxlet/actions/workflows/build.yml?query=branch%3Amain). Choose a successful **push** run on `main` and verify the commit you want. In **Artifacts**, download `noxlet-<target>` for your system and CPU. Unzip the download to get the `.tar.gz` archive and matching `.sha256` file. For a local build, use the same pair from `target/dist/`.
+Open [GitHub Releases](https://github.com/akhmanov/noxlet/releases) and download the `.tar.gz` archive for your system and CPU and its matching `.sha256` file. For a local build, use the same pair from `target/dist/`.
 
 | System | Target in the filename |
 | --- | --- |
@@ -19,14 +19,14 @@ These are development candidates, not a stable release. Sign in to GitHub and op
 | Linux ARM64 | `aarch64-alpine-linux-musl` |
 | Linux x86-64 | `x86_64-alpine-linux-musl` |
 
-Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. A checksum detects accidental changes; it is not a signature. The macOS development build is not notarized. Actions artifacts expire; [install from source](https://github.com/akhmanov/noxlet#install-from-source) if the download is unavailable.
+Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. A checksum detects accidental changes; it is not a signature. The macOS binary is not notarized. You can also [install from source](https://github.com/akhmanov/noxlet#install-from-source).
 
 ## Verify and install
 
 In a new directory containing the archive and matching checksum, set `archive` to its actual filename. Run the following in a shell, replacing the example name as needed. Stop if any command fails.
 
 ```sh
-archive=noxlet-0.1.0-dev-aarch64-apple-darwin.tar.gz
+archive=noxlet-0.1.0-aarch64-apple-darwin.tar.gz
 if command -v sha256sum >/dev/null; then
   sha256sum -c "$archive.sha256"
 else
@@ -36,7 +36,7 @@ tar -xzf "$archive" &&
 "./${archive%.tar.gz}/noxlet" --version
 ```
 
-Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. The current development version uses SQLite schema 16 and refuses incompatible state. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
+Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. Noxlet 0.1.0 uses SQLite schema 16 and refuses incompatible state. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
 
 ```sh
 mkdir -p "$HOME/.local/bin" &&

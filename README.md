@@ -6,7 +6,7 @@ Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue w
 
 Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable.
 
-**Development builds:** Install with Homebrew, [download a verified candidate](docs/install.md) for Apple Silicon, Linux x86-64 or Linux ARM64, or [build with Cargo](#install-from-source). No stable release has been published.
+**[Download Noxlet v0.1.0](https://github.com/akhmanov/noxlet/releases/tag/v0.1.0)** for Apple Silicon, Linux x86-64 or Linux ARM64. [Verify and install the archive](docs/install.md#verify-and-install), or try the latest development branch with Homebrew or Cargo.
 
 ## Install with Homebrew
 
