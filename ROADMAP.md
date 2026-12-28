@@ -6,15 +6,15 @@
 
 ## Now: use Noxlet for the next five assignments
 
-**Progress: 2 of 5 accepted.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) corrected the shutdown sequence and verified an actual answer. The [overnight trial](openspec/changes/resume-work-next-day/evidence.md) is stopped with a question pending. Acceptance requires a next-day result.
+**Progress: 4 of 5 accepted, 3 without unplanned intervention.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) required one manual correction. The [editorial trials](openspec/changes/evaluate-editorial-team/evidence.md) passed both remaining independent assignments. The [overnight trial](openspec/changes/resume-work-next-day/evidence.md) is stopped with a question pending. Its next-day outcome determines whether we meet the intervention-free target.
 
 | Assignment | How to judge the result |
 | --- | --- |
 | 1. Check first use — accepted | A new operator can initialize a project, inspect the team, queue and find a task using only the documented steps. |
 | 2. Resolve a real issue from use — accepted | A specialist fixes a reproduced issue and another verifies the result against the baseline. |
 | 3. Resume work the next day | Answer a pending question while stopped, restart and verify the right assignment continues once. Recover the reason for the earlier decision from the CLI. |
-| 4. Produce a non-code deliverable | Give a writer and editor supplied facts and a brief. Verify the final text against the facts and constraints without Git, OpenSpec or engineering instructions. |
-| 5. Compare coordination with direct assignment | Give both paths the same review brief and acceptance criteria. Compare missed issues, operator effort, time and usage. Count both executions. |
+| 4. Produce a non-code deliverable — accepted | Give a writer and editor supplied facts and a brief. Verify the final text against the facts and constraints without Git, OpenSpec or engineering instructions. |
+| 5. Compare coordination with direct assignment — accepted | Give both paths the same review brief and acceptance criteria. Compare missed issues, operator effort, time and usage. Count both executions. |
 
 For each assignment record acceptance, unexpected operator interventions, elapsed time, launches, available usage and the first obstacle in the owning change's evidence. An explicitly requested approval is not an intervention; manually relaying a result or rescuing a stalled handoff is. Count rejected and interrupted work in the sample.
 

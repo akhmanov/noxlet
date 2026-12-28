@@ -1,0 +1,9 @@
+default_member: writer
+limits: {concurrency: 1, max_runs_per_task: 1, max_delegation_depth: 0}
+team:
+  writer:
+    session: fresh
+    instructions: Write an English public notice from the supplied facts. Return only the draft in evidence, with the heading on its own line.
+  editor:
+    session: fresh
+    instructions: Edit the draft from prerequisites against the shared brief. Keep the original heading verbatim. Return only the finished English notice in evidence.

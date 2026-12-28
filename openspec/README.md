@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [evaluate-editorial-team](changes/evaluate-editorial-team/evidence.md) | Fourth and fifth roadmap assignments: a non-code handoff and a paired factual review. |
 | [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Third roadmap assignment: recover context and continue once after an overnight stop. |
 | [verify-first-model-result](changes/verify-first-model-result/evidence.md) | Completed at `754bffb`: obtain and verify a single model result before stopping. |
 | [verify-first-use](changes/verify-first-use/evidence.md) | Completed at `dfd10d6`: try the documented offline queue in a clean project. |

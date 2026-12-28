@@ -85,6 +85,8 @@ noxlet task list
 
 See [YAML teams](docs/cli.md#yaml-teams) for profiles and Markdown definitions, and [member conversations](docs/cli.md#conversations) for more examples.
 
+For a complete two-member example, [draft and edit a public notice](examples/editorial/README.md). The editor receives the writer's draft automatically after the first task succeeds.
+
 ## Inspect Noxlet's own team
 
 The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/team/) use `.agents/skills/` and the existing `.opencode/skills/` directory. From the repository root, no initialization or provider access is needed for inspection:
