@@ -533,19 +533,19 @@ impl Team {
             max_workers: config.limits.concurrency,
         })
     }
+    pub fn default_recipient(&self) -> Option<&str> {
+        self.default_member.as_deref().or_else(|| {
+            if self.agents.len() == 1 {
+                self.agents.keys().next().map(String::as_str)
+            } else {
+                None
+            }
+        })
+    }
     pub fn recipient(&self, to: Option<&str>) -> Result<Step, Error> {
-        let id = to
-            .or(self.default_member.as_deref())
-            .or_else(|| {
-                if self.agents.len() == 1 {
-                    self.agents.keys().next().map(String::as_str)
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| {
-                Error::new("missing_member", "Specify --to or configure default_member")
-            })?;
+        let id = to.or_else(|| self.default_recipient()).ok_or_else(|| {
+            Error::new("missing_member", "Specify --to or configure default_member")
+        })?;
         self.step(id)
     }
     pub fn step(&self, name: &str) -> Result<Step, Error> {

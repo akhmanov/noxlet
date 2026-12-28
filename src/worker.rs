@@ -129,7 +129,7 @@ impl Route {
         if !configured {
             return Err(Error::new(
                 "missing_model",
-                "Set NOXLET_MODEL or a member model to provider/model",
+                "Run `noxlet config set --model provider/model` or set NOXLET_MODEL for this session",
             ));
         }
         let variable = if claude {

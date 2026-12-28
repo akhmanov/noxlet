@@ -8,7 +8,12 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(version, about, arg_required_else_help = true)]
+#[command(
+    version,
+    about,
+    arg_required_else_help = true,
+    after_help = "First steps: noxlet init → noxlet team → noxlet task \"Your assignment\" → noxlet task list\nMessages: noxlet \"Hello\" or noxlet @member \"Hello\". Use send for text matching a command.\nWork stays queued until you configure a worker and run noxlet start."
+)]
 pub struct Cli {
     /// Print machine-readable results and errors.
     #[arg(long, global = true)]
@@ -35,19 +40,28 @@ enum Command {
         action: Option<TaskAction>,
         #[arg(required = true)]
         title: Option<String>,
-        #[arg(long)]
+        /// Assign to this member instead of the default or sole member.
+        #[arg(long, value_name = "MEMBER")]
         to: Option<String>,
+        /// Load an assigned skill when queuing this task.
         #[arg(long)]
         skill: Option<String>,
-        #[arg(long)]
+        /// Use an existing discussion (for example th1).
+        #[arg(long, value_name = "ID")]
         thread: Option<String>,
-        /// Start only after these earlier tasks finish successfully.
-        #[arg(long, value_delimiter = ',', conflicts_with = "every_minutes")]
+        /// Wait for earlier tasks to succeed (for example t1,t2).
+        #[arg(
+            long,
+            value_name = "IDS",
+            value_delimiter = ',',
+            conflicts_with = "every_minutes"
+        )]
         after: Vec<String>,
         /// Require an explicit operator approval before the first launch.
         #[arg(long, conflicts_with = "every_minutes")]
         require_approval: bool,
-        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=525600))]
+        /// Queue now and repeat after success at this interval in minutes.
+        #[arg(long,value_name="MINUTES",value_parser=clap::value_parser!(u32).range(1..=525600))]
         every_minutes: Option<u32>,
     },
     /// Address members or post context to a discussion.
@@ -61,7 +75,8 @@ enum Command {
         action: Option<ThreadAction>,
         #[arg(required = true)]
         title: Option<String>,
-        #[arg(long, value_delimiter = ',')]
+        /// Add comma-separated participants without subscribing or waking them.
+        #[arg(long, value_name = "MEMBERS", value_delimiter = ',')]
         with: Vec<String>,
     },
     /// Inspect or save model and concurrency preferences.
@@ -71,8 +86,9 @@ enum Command {
     },
     /// Inspect results and resource usage.
     Report,
-    /// Supervise in the background or run in the current terminal.
+    /// Start all eligible work. Readiness does not mean work is complete.
     Start {
+        /// Keep the supervisor in this terminal instead of detaching.
         #[arg(long)]
         foreground: bool,
     },
@@ -80,21 +96,23 @@ enum Command {
     Pause,
     /// Resume admission of queued tasks.
     Resume,
-    /// Drain the active run and stop the supervisor.
+    /// Stop the supervisor, interrupting workers still active after a short grace period.
     Stop,
     /// Inspect project workers.
     #[command(subcommand)]
     Worker(Worker),
     /// Inspect or follow project events.
     Log {
+        /// Follow new events after the current end or the given sequence.
         #[arg(long, short)]
         follow: bool,
-        #[arg(long)]
+        /// Read events after this project-local sequence (0 for all history).
+        #[arg(long, value_name = "SEQUENCE")]
         after: Option<i64>,
         #[command(flatten)]
         filter: events::Filter,
     },
-    /// Inspect operator questions and record or revisit team decisions.
+    /// List pending operator questions, or manage answers and decision records.
     Decision {
         #[command(subcommand)]
         action: Option<Decision>,
@@ -106,23 +124,31 @@ struct Message {
     /// Repeat a submission safely with the same project-local key.
     #[arg(long)]
     key: Option<String>,
-    #[arg(long, value_delimiter = ',')]
+    /// Address one member for ask, or comma-separated members for send.
+    #[arg(long, value_name = "MEMBER", value_delimiter = ',')]
     to: Vec<String>,
+    /// Post in an existing discussion (for example th1).
     #[arg(long, conflicts_with = "task")]
     thread: Option<String>,
+    /// Use a task's discussion. An unaddressed send adds a note without waking anyone.
     #[arg(long)]
     task: Option<String>,
 }
 #[derive(Subcommand)]
 enum ThreadAction {
+    /// List discussions and message counts.
     List,
+    /// Show participants, messages, replies and delivery status.
     Show { id: String },
+    /// Wake a member for operator messages in this discussion.
     Subscribe { id: String, member: String },
+    /// Stop subscription wakeups without removing the participant.
     Unsubscribe { id: String, member: String },
 }
 
 #[derive(Subcommand)]
 enum TeamAction {
+    /// Inspect one member's instructions, permissions and model settings.
     Show { id: String },
 }
 
@@ -149,7 +175,7 @@ enum Decision {
     },
     /// Append a comment without resolving the question.
     Discuss { id: String, comment: String },
-    /// Inspect a pending or historical question.
+    /// Inspect a question (d1) or recorded choice (r1).
     Show { id: String },
     /// Resolve a current question, even while stopped.
     Answer { id: String, answer: String },
@@ -162,17 +188,14 @@ enum Decision {
 
 #[derive(Subcommand)]
 enum TaskAction {
+    /// List tasks and what they are waiting for.
     List,
-    Show {
-        id: String,
-    },
-    Unschedule {
-        id: String,
-    },
-    /// Restart a failed or interrupted task in a fresh attempt.
-    Retry {
-        id: String,
-    },
+    /// Inspect an assignment, its result or its failure.
+    Show { id: String },
+    /// Cancel future repetitions using the original task ID.
+    Unschedule { id: String },
+    /// Retry a failed or interrupted task (t1) or delivery (x1) while stopped.
+    Retry { id: String },
     /// Resolve a stopped ambiguous attempt by exact generation.
     Reconcile {
         id: String,
@@ -302,6 +325,17 @@ impl Cli {
                         println!("{effective}");
                     }
                 } else {
+                    if selected.is_none() {
+                        if let Some(id) = project.team.default_recipient() {
+                            println!("Default recipient: {id}");
+                        } else if members.is_empty() {
+                            println!("No members. Define a team in noxlet.yaml or .noxlet/team/.");
+                        } else {
+                            println!(
+                                "No default recipient. Use --to <MEMBER> or set default_member in noxlet.yaml."
+                            );
+                        }
+                    }
                     for row in members
                         .values()
                         .filter(|r| selected.is_none_or(|s| r["id"] == s["id"]))
@@ -357,20 +391,15 @@ impl Cli {
                     println!(
                         "Saved preferences (applied at startup; environment overrides take priority)"
                     );
-                    for (name, row) in std::iter::once(("Default", &result)).chain(
-                        result["members"]
-                            .as_object()
-                            .unwrap()
-                            .iter()
-                            .map(|(name, v)| (name.as_str(), v)),
-                    ) {
-                        println!(
-                            "{name}  model: {}  workers: {}",
-                            row["model"].as_str().unwrap_or("—"),
-                            row["workers"]
-                                .as_u64()
-                                .map_or_else(|| "—".to_owned(), |v| v.to_string())
-                        );
+                    println!(
+                        "Default  model: {}  workers: {}",
+                        result["model"].as_str().unwrap_or("—"),
+                        result["workers"]
+                            .as_u64()
+                            .map_or_else(|| "—".to_owned(), |v| v.to_string())
+                    );
+                    for (name, row) in result["members"].as_object().unwrap() {
+                        println!("{name}  model: {}", row["model"].as_str().unwrap_or("—"));
                     }
                 }
             }
@@ -413,8 +442,11 @@ impl Cli {
                 };
                 if self.json {
                     self.print(value);
-                } else if value["threads"].is_array() {
-                    for row in records(&value, "threads") {
+                } else if let Some(threads) = value["threads"].as_array() {
+                    if threads.is_empty() {
+                        println!("No threads.");
+                    }
+                    for row in threads {
                         println!(
                             "{}  {}  ({} messages)",
                             row["id"].as_str().unwrap(),
@@ -606,7 +638,13 @@ impl Cli {
                 if self.json {
                     println!("{report}");
                 } else {
-                    for item in records(&report, "attention") {
+                    let attention = report["attention"].as_array().unwrap();
+                    let tasks = report["tasks"].as_array().unwrap();
+                    let requests = report["requests"].as_array().unwrap();
+                    if tasks.is_empty() && attention.is_empty() && requests.is_empty() {
+                        println!("No tasks or worker runs to report.");
+                    }
+                    for item in attention {
                         let generation = item["generation"]
                             .as_i64()
                             .map_or_else(String::new, |g| format!(" #{g}"));
@@ -621,7 +659,7 @@ impl Cli {
                             item["state"].as_str().unwrap()
                         );
                     }
-                    for task in records(&report, "tasks") {
+                    for task in tasks {
                         println!(
                             "{}  {}  {}",
                             task["id"].as_str().unwrap(),
@@ -634,10 +672,7 @@ impl Cli {
                             }
                         }
                     }
-                    for usage in records(&report, "requests")
-                        .iter()
-                        .chain(records(&report, "usage"))
-                    {
+                    for usage in requests.iter().chain(report["usage"].as_array().unwrap()) {
                         let number = |key: &str| {
                             if !usage[key].is_null() {
                                 usage[key].to_string()
@@ -664,7 +699,7 @@ impl Cli {
                             )
                         };
                         println!(
-                            "{label}  {} runs, {} ms, steps: {}, tools: {}, tokens in/out: {}/{}, cache read/write: {}/{}, reported cost: {}",
+                            "{label}  runs: {}, {} ms, steps: {}, tools: {}, tokens in/out: {}/{}, cache read/write: {}/{}, reported cost: {}",
                             usage["runs"],
                             number("elapsed_ms"),
                             number("steps"),
@@ -789,7 +824,7 @@ impl Cli {
                         "Project: {}\nSupervisor: {}\nTasks: {}\nPending decisions: {}\nWorkers: {}",
                         project.id,
                         state["supervisor"].as_str().unwrap(),
-                        state["tasks"],
+                        counts(&state["tasks"]),
                         state["pending_decisions"],
                         state["workers"].as_array().unwrap().len()
                     );
@@ -800,7 +835,7 @@ impl Cli {
                         }
                     }
                     println!("Profile: {}", state["profile"].as_str().unwrap());
-                    println!("Deliveries: {}", state["deliveries"]);
+                    println!("Deliveries: {}", counts(&state["deliveries"]));
                 }
             }
             Command::Worker(Worker::List) => {
@@ -829,14 +864,17 @@ impl Cli {
     }
 }
 
-fn records<'a>(result: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
-    match result[key].as_array() {
-        Some(rows) => {
-            if rows.is_empty() {
-                println!("No {key}.");
-            }
-            rows
-        }
-        None => std::slice::from_ref(result),
+fn counts(value: &serde_json::Value) -> String {
+    let active = value
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, count)| **count != 0)
+        .map(|(state, count)| format!("{count} {state}"))
+        .collect::<Vec<_>>();
+    if active.is_empty() {
+        "none".into()
+    } else {
+        active.join(", ")
     }
 }

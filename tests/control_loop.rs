@@ -277,13 +277,22 @@ fn provider_requires_operator_trust_and_model_before_probe() {
         ("NOXLET_TRUSTED_PROJECT", "untrusted_project"),
         ("NOXLET_MODEL", "missing_model"),
     ] {
-        failure(
-            p.command(&["start", "--foreground"])
-                .env_remove(name)
-                .output()
-                .unwrap(),
-            code,
-        );
+        let out = p
+            .command(&["start", "--foreground"])
+            .env_remove(name)
+            .output()
+            .unwrap();
+        if code == "missing_model" {
+            let diagnostic: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert!(
+                diagnostic["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("noxlet config set --model"),
+                "{diagnostic}"
+            );
+        }
+        failure(out, code);
     }
     assert!(!p.0.path().join("calls").exists());
 }

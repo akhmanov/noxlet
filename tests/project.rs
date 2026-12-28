@@ -74,6 +74,76 @@ fn obsolete_contracts_are_rejected_without_resetting_data() {
 }
 
 #[test]
+fn offline_roster_predicts_plain_task_routing() {
+    let pair = "team: {ana: {instructions: Edit}, ben: {instructions: Write}}";
+    for (yaml, expected) in [
+        (format!("default_member: ben\n{pair}"), Some("ben")),
+        ("team: {ana: {instructions: Edit}}".into(), Some("ana")),
+        (pair.into(), None),
+        ("team: {}".into(), None),
+    ] {
+        let temp = sandbox();
+        let root = temp.path();
+        fs::write(root.join("noxlet.yaml"), yaml).unwrap();
+        let output = run(root, root, &["team"]);
+        assert!(output.status.success());
+        let roster = String::from_utf8(output.stdout).unwrap();
+        let config = json(root, root, &["team", "--json"]);
+        assert!(!root.join("state").exists());
+        json(root, root, &["init", "--json"]);
+        let args = ["task", "Check the brief", "--json"];
+        if let Some(id) = expected {
+            let task = json(root, root, &args);
+            assert_eq!(task["member"], id);
+            assert!(
+                roster.contains(&format!("Default recipient: {id}")),
+                "{roster}"
+            );
+        } else {
+            assert_eq!(error(root, root, &args)["error"]["code"], "missing_member");
+            assert!(
+                json(root, root, &["task", "list", "--json"])["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            let hint = if config["team"].as_object().unwrap().is_empty() {
+                "noxlet.yaml"
+            } else {
+                "--to"
+            };
+            assert!(roster.contains(hint), "{roster}");
+        }
+    }
+}
+
+#[test]
+fn terminal_report_keeps_queued_work_visible_without_empty_sections() {
+    let temp = sandbox();
+    let root = temp.path();
+    json(root, root, &["init", "--json"]);
+    let text = |args: &[&str]| {
+        let out = run(root, root, args);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(text(&["report"]).lines().count(), 1);
+    json(root, root, &["task", "Read the brief", "--json"]);
+    let report = text(&["report"]);
+    assert!(report.starts_with("t1  queued  Read the brief"), "{report}");
+    assert!(!report.contains("No requests.") && !report.contains("No usage."));
+    let status = text(&["status"]);
+    assert!(
+        status.contains("Tasks: 1 queued") && status.contains("Deliveries: none"),
+        "{status}"
+    );
+    assert_eq!(
+        json(root, root, &["status", "--json"])["tasks"]["queued"],
+        1
+    );
+}
+
+#[test]
 fn new_project_defaults_to_one_yaml_team() {
     let temp = sandbox();
     let root = temp.path();

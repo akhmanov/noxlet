@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[derive(Subcommand)]
 pub enum Config {
+    /// Show saved preferences (the same as config alone) or resolved settings.
     Show {
+        /// Include team files, overrides, limits and setting origins.
         #[arg(long)]
         effective: bool,
     },
@@ -14,15 +16,19 @@ pub enum Config {
     Validate,
     /// Save defaults or a member override for the next supervisor start.
     Set {
+        /// Override one OpenCode member's model only.
         #[arg(long)]
         member: Option<String>,
+        /// Set the OpenCode fallback or member override as provider/model.
         #[arg(long, required_unless_present = "workers")]
         model: Option<String>,
+        /// Set project-wide concurrency (1–8).
         #[arg(long,conflicts_with="member",value_parser=clap::value_parser!(u8).range(1..=8))]
         workers: Option<u8>,
     },
     /// Clear the default values or one member override.
     Reset {
+        /// Clear this member's saved model instead of the project defaults.
         #[arg(long)]
         member: Option<String>,
     },

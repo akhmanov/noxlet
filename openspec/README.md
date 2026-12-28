@@ -2,12 +2,20 @@
 
 OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; it does not decide which historical contracts still apply. Use [the current CLI](../docs/cli.md) and [architecture](../ARCHITECTURE.md) for implemented behavior. Keep the original evidence with its change, including unsuccessful trials.
 
-## Current sequence
+## Active work
 
 | Change | Scope |
 | --- | --- |
-| [evaluate-editorial-team](changes/evaluate-editorial-team/evidence.md) | Fourth and fifth roadmap assignments: a non-code handoff and a paired factual review. |
-| [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Third roadmap assignment: recover context and continue once after an overnight stop. |
+| [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Assignment 3: stopped overnight, awaiting a real next-day continuation. |
+
+## Completed work and field trials
+
+The references below identify local checkpoints, not published releases. Follow the [roadmap](../ROADMAP.md) for acceptance criteria.
+
+| Change | Scope |
+| --- | --- |
+| [stabilize-operator-onboarding](changes/stabilize-operator-onboarding/evidence.md) | CLI audit, custom team setup and Linux installation. |
+| [evaluate-editorial-team](changes/evaluate-editorial-team/evidence.md) | Completed at `307beb6`: assignments 4 and 5, a non-code handoff and paired factual review. |
 | [verify-first-model-result](changes/verify-first-model-result/evidence.md) | Completed at `754bffb`: obtain and verify a single model result before stopping. |
 | [verify-first-use](changes/verify-first-use/evidence.md) | Completed at `dfd10d6`: try the documented offline queue in a clean project. |
 | [explain-worker-usage-and-failures](changes/explain-worker-usage-and-failures/evidence.md) | Completed at `76179e0`: step and cache reporting, payload diagnostics and direct transport feasibility. |

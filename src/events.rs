@@ -48,10 +48,13 @@ pub fn append_returning(tx: &Transaction<'_>, kind: &str, mut data: Value) -> Re
 
 #[derive(Default, clap::Args)]
 pub struct Filter {
+    /// Match a discussion ID (for example th1).
     #[arg(long)]
     thread: Option<String>,
+    /// Match a task ID (for example t1).
     #[arg(long)]
     task: Option<String>,
+    /// Match a member, sender or recipient.
     #[arg(long)]
     member: Option<String>,
 }

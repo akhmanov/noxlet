@@ -6,8 +6,9 @@ Run commands in one project root or a subdirectory. `init` operates on the curre
 
 | Invocation | Observable result |
 | --- | --- |
-| `noxlet init` | Create or validate `noxlet.yaml` and initialize a blank database. |
-| `noxlet task <title>` / `noxlet task list` | Queue work / inspect tasks, dependencies, results and failure codes. |
+| `noxlet init` | Create or validate `noxlet.yaml` and initialize or reopen the local queue. |
+| `noxlet task <title>` / `noxlet task list` | Queue work / inspect assignments and blockers. |
+| `noxlet task show t1` | Inspect one assignment, its result or its failure code. |
 | `noxlet report` / `noxlet report --json` | Inspect task results, failed attempts, outstanding child work and usage by member, adapter and model. |
 | `noxlet start --foreground` / `noxlet start` | Supervise in foreground / return after background readiness. |
 | `noxlet pause` / `noxlet resume` / `noxlet stop` | Suspend admission / reopen admission / drain and stop. |
@@ -25,7 +26,31 @@ When upgrading, move process instructions from `leader`, `roles`, `workflows` an
 
 ## YAML teams
 
-`noxlet team` lists members. `noxlet team show author --json` includes the source, instructions and execution settings as resolved for a new assignment. `task --to author "Write a brief"` selects `author` directly. Without `--to`, a plain task selects `default_member` or the sole member. Unknown or ambiguous recipients fail before queuing. No model call is needed for routing.
+### Start your own team
+
+In an empty directory, save this as `noxlet.yaml` **before** running `init`:
+
+```yaml
+default_member: writer
+team:
+  writer: {instructions: Draft a short announcement from the supplied facts.}
+  editor: {instructions: Check the draft against the supplied facts.}
+```
+
+```sh
+noxlet config validate
+noxlet team
+noxlet init
+noxlet task "Announce the free book swap on 17 May at 14:00."
+noxlet task --to editor --after t1 "Check the date, time and free entry."
+noxlet task list
+```
+
+Expect `Default recipient: writer`, then `t1` for `writer` and `t2` for `editor` blocked by `t1`. Use the actual ID if the queue already contains work. Both assignments stay local until you configure a [worker route](#worker-route) and start supervision. `--after` passes the successful draft to the editor without granting either member delegation rights.
+
+`team` displays the default or sole recipient. With several members and no `default_member`, use `--to` on each assignment. Unknown or ambiguous recipients fail before queuing. `team show writer --json` includes instructions, permissions and execution settings for a new assignment. No model call is needed for routing.
+
+### Member definitions
 
 The smallest team is `team: {author: {instructions: Write clearly}}`. Alternatively, put the instructions in `.noxlet/team/author.md`. The filename supplies the ID. Optional YAML frontmatter between `---` lines can set `description`, `profile`, `adapter`, `model`, `effort`, `session`, `permissions`, `skills` and `tools`. YAML member fields override file fields. An explicit path such as `team: {author: ./writers/brief.md}` must resolve to a Markdown file inside the project and cannot conflict with a discovered file. Files are limited to 32 KiB and resolved instructions to 16 KiB.
 
@@ -42,7 +67,7 @@ For `opencode`, use an actual `provider/model` without a variant suffix. Member 
 
 ### Portable configuration and skills
 
-Run `noxlet config validate` to check files, routes and references offline. `noxlet config show --effective --json` includes the resolved team and concurrency, with `origins` for execution fields. `team show <id>` also lists assigned skills and sources. Validation does not probe a model or require a configured fallback. An unresolved model must be supplied before execution.
+Run `noxlet config validate` to check files, routes and references offline. `noxlet team --json` includes the resolved team and concurrency, with `origins` for execution fields. `team show <id>` also lists assigned skills and sources. Validation does not probe a model or require a configured fallback. An unresolved model must be supplied before execution.
 
 Named profile fields and `limits.concurrency` merge in order: `$NOXLET_HOME/config.yaml` (default `~/.noxlet/config.yaml`), project `noxlet.yaml`, then `noxlet.local.yaml`. For example, put reusable profiles in the user file:
 
@@ -199,6 +224,16 @@ This takes two submissions. If the editor needs to decide who should be involved
 
 ## Preferences
 
+| Question | Command |
+| --- | --- |
+| Who receives new work? | `noxlet team` |
+| Where did one member's settings come from? | `noxlet team show writer` |
+| What is saved in this project's database? | `noxlet config` (also `config show`, after `init`) |
+| What settings win for the next start? | `noxlet team --json` (same snapshot as `config show --effective --json`) |
+| What actually ran? | `noxlet report --json` |
+
+For OpenCode, a member environment override wins over the saved member preference, then the member's resolved model. Only members without a model use the fallback (`NOXLET_MODEL`, then the saved default). For concurrency, `NOXLET_MAX_WORKERS` wins over saved `--workers`, then YAML `limits.concurrency`, then one. Set only the layer you need.
+
 ```sh
 noxlet config set --model provider/model --workers 3
 noxlet config set --member author --model provider/other
@@ -225,10 +260,10 @@ The worker does not inherit your normal OpenCode login or shell credentials. For
 ```sh
 env -i HOME="$worker_home" PATH="$PATH" TERM="${TERM:-dumb}" \
   "$NOXLET_OPENCODE" auth login --standalone "${NOXLET_MODEL%%/*}"
-noxlet team show author
+noxlet team
 ```
 
-`team show` verifies the selected route, not authentication. Return to the [first-result walkthrough](../README.md#supervise-a-trusted-project) to run the queued task. If `start` refuses missing trust or a missing model, correct the settings and run `start` again without adding another task. A failed worker attempt is different: restarting alone will not retry it.
+`team` verifies the selected routes, not authentication. Return to the [first-result walkthrough](../README.md#supervise-a-trusted-project) to run the queued task. For `missing_model`, set `NOXLET_MODEL` or save the fallback with `noxlet config set --model provider/model`. If startup was refused, correct the settings and run `start` again without adding another task. A failed worker attempt is different: restarting alone will not retry it.
 
 Trust is scoped to the canonical project root. Project configuration cannot opt into execution. The worker runs as your user, with a fixed PATH and `HOME` set to the isolated worker home. This is trusted local execution, not a sandbox. Keep task titles, answers and evidence free of secrets.
 

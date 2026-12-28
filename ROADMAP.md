@@ -26,6 +26,8 @@ Address data loss, unauthorized effects or duplicate execution immediately. For 
 
 **Checkpoint:** A second operator can set up their own team, choose a model, complete a task, handle a question and explain the report using the published instructions alone. Verify a clean setup on macOS and Linux and record the adapter versions actually tested.
 
+**Rehearsed:** The [onboarding audit](openspec/changes/stabilize-operator-onboarding/evidence.md) covered an isolated Linux ARM64 install and a custom team with local workers. An independent AI tester completed the decision loop with a preconfigured fixture. The remaining check is a new human operator starting from the [source installation](README.md#install-from-source), including their own provider setup. Record the first point where they need help.
+
 ## First team trial
 
 The [first collaboration trials](openspec/changes/enable-member-collaboration/evidence.md) verified individual handoffs and a file edit. The [five-member trial](openspec/changes/dogfood-autonomous-team-development/evidence.md) delivered a change from one assignment. To repeat the evaluation:

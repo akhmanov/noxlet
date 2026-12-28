@@ -4,27 +4,24 @@ Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue w
 
 Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
 
-## Develop locally
+## Install from source
 
-Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpec CLI (initialized with 1.3.1). OpenCode is optional for development. The checks do not require a provider account.
+From a checkout on macOS or Linux, use current stable Rust with Cargo and a C compiler and headers for bundled SQLite. The first build downloads dependencies. Choose a local prefix; no administrator privileges, `just`, OpenSpec or provider account are needed for offline use.
 
 ```sh
-just run --help
-just run --version
-just check
-openspec list
+cargo install --locked --path . --root "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+noxlet --version
 ```
 
-`just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
+To try the checkout without installing, use `cargo build --locked` and `export PATH="$PWD/target/debug:$PATH"` instead. For development tools, a checkout-local toolchain and `just check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Try the offline queue
 
-Start at the checkout root with Rust stable and `just`. This builds the CLI, puts it on `PATH` for this shell and switches to a disposable project under `target/`. No provider account or running supervisor is needed.
+With `noxlet` on `PATH`, run this in the same shell to create a disposable project. The queue stays inside the demo directory.
 
 ```sh
-just run --help &&
-export PATH="$PWD/target/debug:$PATH" &&
-demo=$(mktemp -d "$PWD/target/noxlet-demo.XXXXXXXX") &&
+demo=$(mktemp -d "${TMPDIR:-/tmp}/noxlet-demo.XXXXXXXX") &&
 cd "$demo" &&
 export NOXLET_HOME="$demo/state" &&
 noxlet init --json &&
@@ -37,7 +34,7 @@ noxlet worker list
 
 Expect `author` and `editor` in the [starter team](examples/team/noxlet.yaml). An `unresolved` model is normal offline. The receipt and `task list` should both show `t1` queued for `author`. `status` should show a stopped supervisor and `worker list` should say `No active workers.` Queuing a task does not run it.
 
-Continue in this shell for the next example. For a permanent project, open a fresh shell, add the built CLI to `PATH` again and run `noxlet init` in the intended directory. The checkout already has its own team.
+Continue in this shell for the next example. For a permanent project, use a shell with `noxlet` on `PATH` and no demo `NOXLET_HOME`. [Define your own team](docs/cli.md#start-your-own-team) or run `noxlet init` in an empty directory for the starter. The checkout already has its own team.
 
 **Breaking change (schema 16):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
 
@@ -94,7 +91,7 @@ The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/te
 ```sh
 just run config validate
 just run team show reviewer
-just run config show --effective --json
+just run team --json
 ```
 
 In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. It can [delegate](docs/cli.md#member-delegation) to `architect`, `developer`, `tester` and `reviewer`. Address any member directly with `task --to`. The four specialists request project tools and require `NOXLET_PROFILE=trusted`. Their assignments share one slot and a 13-run budget per root task, including resumptions. The starter team created by `init` is separate.
