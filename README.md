@@ -4,9 +4,20 @@
 
 Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue work, close the terminal, then come back to results and a short list of decisions only you can make.
 
-Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
+Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable.
 
-**Development builds:** [Download a verified candidate](docs/install.md) from GitHub Actions for Apple Silicon, Linux x86-64 or Linux ARM64, or install from source below. No stable release has been published. Both paths lead to the [offline queue](#try-the-offline-queue).
+**Development builds:** Install with Homebrew, [download a verified candidate](docs/install.md) for Apple Silicon, Linux x86-64 or Linux ARM64, or [build with Cargo](#install-from-source). No stable release has been published.
+
+## Install with Homebrew
+
+On macOS, the [Noxlet tap](https://github.com/akhmanov/homebrew-tap) builds the latest `main` from source. Homebrew supplies Rust as a build dependency.
+
+```sh
+brew install --HEAD akhmanov/tap/noxlet
+noxlet --version
+```
+
+Try the [offline queue](#try-the-offline-queue) or run `noxlet guide`. To update, run `brew upgrade --fetch-HEAD akhmanov/tap/noxlet`. If you already installed Noxlet manually, `type -a noxlet` shows which copy your shell uses first.
 
 ## Install from source
 

@@ -1,5 +1,16 @@
 # Install a Noxlet binary locally
 
+## Homebrew on macOS
+
+```sh
+brew install --HEAD akhmanov/tap/noxlet
+brew test --HEAD akhmanov/tap/noxlet
+```
+
+The [tap](https://github.com/akhmanov/homebrew-tap) compiles the development branch with Rust. Update with `brew upgrade --fetch-HEAD akhmanov/tap/noxlet`. Stop active supervisors before changing versions. A manual installation in `~/.local/bin` can take precedence: check `type -a noxlet` or invoke `"$(brew --prefix)/bin/noxlet"` directly. Use `brew uninstall akhmanov/tap/noxlet` to remove the Homebrew installation.
+
+## Prebuilt archives
+
 These are development candidates, not a stable release. Sign in to GitHub and open [Check and build](https://github.com/akhmanov/noxlet/actions/workflows/build.yml?query=branch%3Amain). Choose a successful **push** run on `main` and verify the commit you want. In **Artifacts**, download `noxlet-<target>` for your system and CPU. Unzip the download to get the `.tar.gz` archive and matching `.sha256` file. For a local build, use the same pair from `target/dist/`.
 
 | System | Target in the filename |
