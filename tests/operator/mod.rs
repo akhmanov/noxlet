@@ -1,6 +1,122 @@
 use super::*;
 
 #[test]
+fn user_connection_is_explicit_scoped_and_reusable_across_trusted_projects() {
+    let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = temp.path();
+    let home = root.join("user");
+    let config = home.join(".config/opencode");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("opencode.json"),r#"{"plugins":["private-plugin"],"provider":{"test":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://api.example.test/v1","apiKey":"secret-never-copy"},"models":{"fixture":{"name":"Test"}}},"other":{"models":{}}}}"#).unwrap();
+    let exe = root.join("opencode");
+    fs::write(&exe,format!(r#"#!/bin/sh
+set -eu
+test -z "${{SECRET_TOKEN:-}}"
+case "$*" in
+  'models --standalone') echo test/fixture; echo test/special; exit;;
+  'auth export --standalone test') echo '[{{"integrationID":"test","value":"private-fixture-token"}}]'; exit;;
+  'auth export --standalone empty') echo '[]'; exit;;
+  'auth export --standalone reject') echo '[{{"integrationID":"reject"}}]'; exit;;
+  'auth export --standalone unrelated') echo '[{{"integrationID":"another"}}]'; exit;;
+  'auth export --standalone broken') echo private-fixture-token >&2; exit 1;;
+  'auth import --standalone') read -r value; test "$value" = '[{{"integrationID":"test","value":"private-fixture-token"}}]'; echo imported > "$HOME/ready"; exit;;
+  run\ --standalone*) test -f "$HOME/ready"; test -z "${{NOXLET_CALLER:-}}";;
+esac
+exec '{}/tests/fixtures/worker.sh' "$@"
+"#,env!("CARGO_MANIFEST_DIR"))).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let a = root.join("a");
+    let b = root.join("b");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let cmd = |dir: &std::path::Path, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_noxlet"));
+        c.current_dir(dir)
+            .env_clear()
+            .env("HOME", &home)
+            .env("NOXLET_OPENCODE", &exe)
+            .env("SECRET_TOKEN", "not-for-worker")
+            .arg("--json")
+            .args(args);
+        c
+    };
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        let out = cmd(dir, args).output().unwrap();
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{args:?} {out:?}"
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-fixture-token"));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    run(&a, &["init"]);
+    run(&b, &["init"]);
+    run(
+        &a,
+        &["setup", "--user", "--model", "test/fixture", "--reuse"],
+    );
+    let fail = cmd(
+        &a,
+        &["setup", "--user", "--model", "broken/model", "--reuse"],
+    )
+    .output()
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&fail.stderr).contains("private-fixture-token"));
+    failure(fail, "connection_failed");
+    for model in ["empty/model", "unrelated/model", "reject/model"] {
+        failure(
+            cmd(&a, &["setup", "--user", "--model", model, "--reuse"])
+                .output()
+                .unwrap(),
+            "connection_failed",
+        );
+    }
+    let mut homes = vec![];
+    for dir in [&a, &b] {
+        let team = run(dir, &["team"]);
+        assert_eq!(team["team"]["author"]["model"], "test/fixture");
+        assert_eq!(team["team"]["author"]["origins"]["model"], "user default");
+        let d = run(dir, &["doctor"]);
+        assert_eq!(d["trusted"], false);
+        failure(cmd(dir, &["start"]).output().unwrap(), "untrusted_project");
+        let worker = std::path::PathBuf::from(d["worker_home"].as_str().unwrap());
+        assert!(!worker.exists());
+        run(dir, &["trust"]);
+        failure(
+            cmd(dir, &["start"])
+                .env("NOXLET_OPENCODE", "/bin/sh")
+                .output()
+                .unwrap(),
+            "connection_mismatch",
+        );
+        run(dir, &["start"]);
+        let answer = cmd(dir, &["ask", "test"]).output().unwrap();
+        run(dir, &["stop"]);
+        assert!(answer.status.success(), "{answer:?}");
+        let copy = fs::read_to_string(worker.join(".config/opencode/opencode.json")).unwrap();
+        assert!(
+            copy.contains("api.example.test")
+                && !copy.contains("private-plugin")
+                && !copy.contains("other")
+                && !copy.contains("secret-never-copy")
+        );
+        homes.push(worker);
+    }
+    assert_ne!(homes[0], homes[1]);
+    run(&b, &["config", "set", "--model", "test/special"]);
+    assert_eq!(
+        run(&b, &["team"])["team"]["author"]["model"],
+        "test/special"
+    );
+    run(&a, &["setup", "--user", "--reset"]);
+    assert!(run(&a, &["team"])["team"]["author"]["model"].is_null());
+    assert_eq!(
+        run(&b, &["team"])["team"]["author"]["model"],
+        "test/special"
+    );
+}
+
+#[test]
 fn discover_and_assign_without_a_workflow_file() {
     let p = Project::new();
     p.json(&["task", "GUIDED", "--to", "sam"]);

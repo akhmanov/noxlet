@@ -182,7 +182,96 @@ impl Ui {
         if self.verbose {
             self.field("Project ID", &project.id);
         }
-        self.hint("Edit noxlet.yaml, then run noxlet team to inspect the team.");
+        self.hint("Run noxlet team to inspect the team, then noxlet doctor to check setup.");
+    }
+
+    pub fn doctor(&self, v: &Value) {
+        let check = |ok: bool, label: &str| {
+            let mark = match (ok, self.tty) {
+                (true, true) => "✓",
+                (false, true) => "✗",
+                (true, false) => "OK",
+                (false, false) => "Missing",
+            };
+            self.line(0, if ok { GOOD } else { WARN }, &format!("{mark}  {label}"));
+        };
+        self.heading(text(&v["project"]));
+        check(
+            true,
+            &format!(
+                "Project configuration · {} member{}",
+                v["members"],
+                if v["members"] == 1 { "" } else { "s" }
+            ),
+        );
+        let mut missing = false;
+        for (adapter, path) in v["adapters"].as_object().unwrap() {
+            missing |= path.is_null();
+            let name = if adapter == "opencode" {
+                "OpenCode"
+            } else {
+                "Claude Code"
+            };
+            check(
+                !path.is_null(),
+                &format!(
+                    "{name} · {}",
+                    path.as_str().unwrap_or("check installation and PATH")
+                ),
+            );
+        }
+        let models = people(&v["missing_models"]);
+        if models.is_empty() {
+            check(true, "Models configured");
+        } else {
+            check(false, &format!("Model for {models}"));
+        }
+        if let Some(model) = v["user_model"].as_str() {
+            self.field("User default", model);
+            if v["user_connection"] == true {
+                self.hint("Using the selected OpenCode connection in an isolated worker home.");
+            }
+        }
+        let tools = people(&v["requested_by"]);
+        let denied = !tools.is_empty() && v["project_tools"] != true;
+        check(v["trusted"] == true, "Project trust");
+        if !tools.is_empty() {
+            check(!denied, &format!("Project tools for {tools}"));
+        }
+        let interactive = crate::onboarding::terminal(false);
+        self.heading("Next steps");
+        if missing {
+            self.hint("Install the missing adapter on PATH, then run noxlet doctor.");
+        }
+        if !models.is_empty() {
+            self.hint(if interactive {
+                "Choose an OpenCode model: noxlet setup"
+            } else {
+                "Choose an OpenCode model: noxlet setup --model provider/model"
+            });
+        }
+        if v["trusted"] != true {
+            self.hint(if env::var_os("NOXLET_TRUSTED_PROJECT").is_some() {
+                "Check or unset NOXLET_TRUSTED_PROJECT: it does not match this project."
+            } else if interactive {
+                "Review permissions at noxlet start or save trust with noxlet trust."
+            } else {
+                "Without a terminal, review the project and grant execution with noxlet trust."
+            });
+        }
+        if denied {
+            self.hint("To allow requested file and command access: noxlet trust --project-tools");
+        } else if !missing && models.is_empty() && v["trusted"] == true {
+            self.hint("Run noxlet start to process queued work.");
+        }
+        self.heading("Provider login · only if required");
+        self.hint("Worker authentication is not verified offline.");
+        if v["adapters"].get("opencode").is_some() {
+            self.hint("In a terminal: noxlet setup --login PROVIDER");
+            if self.verbose {
+                self.field("Worker home", text(&v["worker_home"]));
+            }
+        }
     }
 
     // Measure plain cells before applying ANSI. If a column would obscure a
@@ -527,6 +616,99 @@ impl Ui {
             text(&v["thread"]),
             text(&v["id"])
         ));
+    }
+
+    pub fn answer(&self, v: &Value, in_chat: bool) {
+        if let Some(reply) = v.get("reply") {
+            self.line(
+                0,
+                "",
+                &format!("@{}: {}", text(&reply["sender"]), text(&reply["text"])),
+            );
+            if !in_chat {
+                let context = match v["task_id"].as_str() {
+                    Some(task) => format!("--task {task}"),
+                    None => format!("--thread {}", text(&v["thread"])),
+                };
+                self.hint(&format!(
+                    "Continue: noxlet ask {context} --to {} \"...\"",
+                    text(&reply["sender"])
+                ));
+            }
+            return;
+        }
+        let state = text(&v["state"]);
+        match (state, text(&v["supervisor"])) {
+            ("waiting", _) => self.line(0, WARN, "Input needed. Run noxlet decision."),
+            ("queued", "stopped") => {
+                self.line(0, WARN, "Supervisor is stopped. Your question is queued.");
+                self.field("Start", "noxlet start");
+            }
+            ("queued", _) if v["blocked"] == true => {
+                self.line(0, WARN, "Provider limit reached. Run noxlet status.")
+            }
+            ("queued", "paused") => self.line(0, WARN, "Supervisor is paused. Run noxlet resume."),
+            ("queued", "stopping") => self.line(
+                0,
+                WARN,
+                "Supervisor is stopping. Run noxlet start after it stops.",
+            ),
+            _ => self.field("Delivery", state),
+        }
+        self.field(
+            "Conversation",
+            &format!("noxlet thread show {}", text(&v["thread"])),
+        );
+        self.field("Wait for reply", &format!("noxlet wait {}", text(&v["id"])));
+    }
+
+    pub fn chat(&self, project: &Project, member: &str) -> Result<(), Error> {
+        use crate::conversation;
+        use std::io::Write;
+        project.team.step(member)?;
+        let to = [member.to_owned()];
+        let mut thread = None;
+        let stdin = io::stdin();
+        if stdin.is_terminal() {
+            self.hint(&format!("Chat with @{member} · /exit to finish"));
+        }
+        loop {
+            if stdin.is_terminal() {
+                print!("You: ");
+                io::stdout().flush()?;
+            }
+            let mut line = String::new();
+            if stdin.read_line(&mut line)? == 0 || line.trim() == "/exit" {
+                break;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            if thread.is_none() {
+                let created =
+                    conversation::new_thread(project, &format!("Chat with @{member}"), &to)?;
+                thread = Some(text(&created["id"]).to_owned());
+                self.hint(&format!(
+                    "History: noxlet thread show {}",
+                    text(&created["id"])
+                ));
+            }
+            let sent = conversation::send(
+                project,
+                thread.as_deref(),
+                None,
+                &to,
+                line.trim(),
+                true,
+                None,
+            )?;
+            let result = conversation::wait(project, text(&sent["id"]), false)?;
+            self.answer(&result, true);
+            if result["reply"].is_null() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn thread(&self, v: &Value) {
@@ -1149,11 +1331,11 @@ pub fn diagnostic(err: &Error, verbose: bool) {
         ),
         "untrusted_project" => (
             "Project is not trusted",
-            "Only enable execution in a project you trust.",
+            "Run noxlet doctor to check all execution settings.",
         ),
         "missing_model" => (
             "No model configured",
-            "Inspect effective routes with noxlet team.",
+            "Run noxlet setup to configure execution.",
         ),
         "missing_executable" => (
             "Adapter not configured",

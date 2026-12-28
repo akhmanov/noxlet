@@ -1,6 +1,86 @@
 use super::*;
 
 #[test]
+fn first_conversation_no_wait_returns_before_a_slow_worker_finishes() {
+    let p = Project::new();
+    p.json(&["start"]);
+    let stream = p.stream(&["ask", "--no-wait", "HANG"]);
+    let receipt = stream.next();
+    assert_eq!(receipt["id"], "m1");
+    p.until(&["status"], |s| s["deliveries"]["running"] == 1);
+    fs::write(p.0.path().join("release"), "").unwrap();
+    assert_eq!(p.json(&["wait", "m1"])["reply"]["text"], "checked");
+}
+
+#[test]
+fn first_conversation_waits_for_exact_reply_without_reposting() {
+    let p = Project::new();
+    let first = p.json(&["ask", "--key", "first", "same"]);
+    assert_eq!(first["state"], "queued");
+    assert_eq!(first["supervisor"], "stopped");
+    let second = p.json(&["ask", "--no-wait", "same"]);
+    p.json(&["start"]);
+    let answer = p.json(&["ask", "--key", "first", "same"]);
+    assert_eq!(answer["id"], first["id"]);
+    assert_eq!(answer["reply"]["text"], "checked");
+    let other = p.json(&["wait", second["id"].as_str().unwrap()]);
+    assert_eq!(other["reply"]["reply_to"], "m2");
+    assert_ne!(other["reply"]["id"], answer["reply"]["id"]);
+    p.json(&["pause"]);
+    assert_eq!(p.json(&["ask", "later"])["supervisor"], "paused");
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["wait", "m1"])["reply"], answer["reply"]);
+    failure(
+        p.command(&["wait", "m3"]).output().unwrap(),
+        "unknown_question",
+    );
+    assert_eq!(p.json(&["status"])["deliveries"]["done"], 2);
+}
+
+#[test]
+fn first_conversation_chat_keeps_turns_and_exits_without_posting_commands() {
+    use std::io::Write;
+    let p = Project::new();
+    p.json(&["thread", "Other"]);
+    p.json(&["start"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .args(["chat", "@kim"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"one\n\ntwo\n/exit\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .matches("@kim: checked")
+            .count(),
+        2
+    );
+    let view = p.json(&["thread", "show", "th2"]);
+    assert_eq!(view["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(view["messages"][3]["reply_to"], "m3");
+    assert!(
+        fs::read_to_string(p.0.path().join("calls"))
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("one")
+    );
+}
+
+#[test]
 fn report_tracks_launch_bytes_without_repeating_the_current_body() {
     let p = Project::new();
     p.json(&["task", "--require-approval", "pending gate"]);
@@ -161,7 +241,12 @@ fn lost_session_can_retry_from_history_without_replaying_completed_messages() {
     p.json(&["ask", "--to", "kim", "original content"]);
     p.json(&["start"]);
     p.until(&["status"], |s| s["deliveries"]["done"] == 1);
-    p.json(&["ask", "--to", "kim", "FAIL_RESUME"]);
+    failure(
+        p.command(&["ask", "--to", "kim", "FAIL_RESUME"])
+            .output()
+            .unwrap(),
+        "delivery_failed",
+    );
     p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
     p.json(&["stop"]);
     p.json(&["task", "retry", "x2"]);

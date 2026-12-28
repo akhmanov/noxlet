@@ -1,14 +1,7 @@
 use crate::{Error, events::append, jobs::Claim, project::Project, team::Tools, worker};
 use rusqlite::{Transaction, params};
 use serde_json::json;
-use std::{env, path::PathBuf};
-pub fn profile() -> Result<String, Error> {
-    match env::var("NOXLET_PROFILE") {
-        Ok(name) if matches!(name.as_str(), "trusted" | "no-tools") => Ok(name),
-        Err(env::VarError::NotPresent) => Ok("no-tools".into()),
-        _ => Err(Error::new("execution_denied", "Use no-tools or trusted")),
-    }
-}
+use std::path::PathBuf;
 pub fn block(tx: &Transaction<'_>, delay: Option<i64>, selector: &str) -> Result<(), Error> {
     // Variants of the same model share provider capacity.
     let model = selector.split('#').next().unwrap();

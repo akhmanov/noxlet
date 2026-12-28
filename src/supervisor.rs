@@ -181,10 +181,12 @@ pub fn control(project: &Project, target: &str) -> Result<Value, Error> {
     status(project)
 }
 
-pub fn start(project: &Project) -> Result<Value, Error> {
+pub fn start(project: &Project, profile: &str) -> Result<Value, Error> {
     let mut child = Command::new(env::current_exe()?)
         .args(["start", "--foreground", "--json"])
         .env(BACKGROUND, "1")
+        .env("NOXLET_TRUSTED_PROJECT", &project.root)
+        .env("NOXLET_PROFILE", profile)
         .current_dir(&project.root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -201,7 +203,7 @@ pub fn start(project: &Project) -> Result<Value, Error> {
         }
         let _ = send.send(line);
     });
-    let Ok(line) = recv.recv_timeout(Duration::from_secs(10)) else {
+    let Ok(line) = recv.recv_timeout(Duration::from_secs(32)) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(Error::new(
@@ -225,7 +227,7 @@ pub fn start(project: &Project) -> Result<Value, Error> {
     ))
 }
 
-pub fn run(project: &Project) -> Result<(), Error> {
+pub fn run(project: &Project, profile: &str) -> Result<(), Error> {
     let background = env::var_os(BACKGROUND).is_some();
     if background {
         nix::unistd::setsid()
@@ -266,7 +268,6 @@ pub fn run(project: &Project) -> Result<(), Error> {
         tokio::select! { _=term.recv()=>(), _=interrupt.recv()=>() }
         flag.store(true, Ordering::Release);
     });
-    let profile = execution::profile()?;
     let settings = crate::operator::settings(&db)?;
     let team = &project.team;
     let mut routes = std::collections::BTreeMap::new();
@@ -366,8 +367,7 @@ pub fn run(project: &Project) -> Result<(), Error> {
                 )?;
                 continue;
             };
-            let (runtime, route, profile, closing) =
-                (&runtime, route, profile.as_str(), closing.as_ref());
+            let (runtime, route, profile, closing) = (&runtime, route, profile, closing.as_ref());
             active.push(
                 scope.spawn(move || execute(project, runtime, route, profile, closing, claim)),
             );
@@ -426,7 +426,13 @@ fn execute(
         return finish(&mut db, Outcome::Interrupted);
     }
     let started = Instant::now();
-    let scope = crate::team::session_scope(&claim, restricted);
+    let scope = crate::team::session_scope(&claim, restricted).map(|key| {
+        if let Some(home) = route.connection_home(model) {
+            format!("{}:{key}", home.file_name().unwrap().to_string_lossy())
+        } else {
+            key
+        }
+    });
     let resume = if let Some(key) = &scope
         && route.resume
     {

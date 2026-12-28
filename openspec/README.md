@@ -7,6 +7,8 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 | Change | Scope |
 | --- | --- |
 | [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Assignment 3: stopped overnight, awaiting a real next-day continuation. |
+| [guide-first-conversation](changes/guide-first-conversation/proposal.md) | Guided setup, waiting for answers, chat and first-use specialists. |
+| [reuse-opencode-connections](changes/reuse-opencode-connections/proposal.md) | User model selection and optional scoped OpenCode login reuse. |
 
 ## Completed work and field trials
 
