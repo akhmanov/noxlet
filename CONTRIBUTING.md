@@ -33,11 +33,13 @@ Document any required upgrade or reset. If existing data cannot be read safely, 
 
 [Check and build](.github/workflows/build.yml) checks pull requests to `main`, pushes to `main`, `v*` tags and manual runs. Formatting, Clippy and strict OpenSpec validation gate native tests and archive smoke checks. Linux jobs build inside Alpine and run the packaged musl binary on the Ubuntu host. No provider credentials are needed.
 
-Non-PR runs upload one artifact per platform. Select **Actions → Check and build → Run workflow** to rehearse a candidate without tagging. For a tag build the tag must equal `v` plus the Cargo package version. Check the commit and all three jobs before using any download. The workflow has read-only repository access and does not create GitHub Releases.
+Non-PR runs upload one artifact per platform. Select **Actions → Check and build → Run workflow** to rehearse a candidate without publishing. Only a **pushed version tag** matching `v` plus the Cargo package version triggers publication. After the whole matrix passes, a separate job with `contents: write` verifies all three archives against their checksums and creates a GitHub Release with the six files. Hyphenated prerelease versions are marked as prereleases, not latest. Existing releases are never overwritten. Inspect any unfinished draft before retrying a failed upload.
+
+The [Homebrew tap](https://github.com/akhmanov/homebrew-tap/actions/workflows/test.yml) checks the latest stable release daily or on manual dispatch. It verifies asset hashes and tests the proposed formula before committing an update with its own repository token. Prereleases do not advance the stable formula.
 
 ## Local distribution
 
-`Cargo.toml` is the version authority. Follow Semantic Versioning: `0.1.0-dev` is a development build, `0.1.0-rc.1` would be the first candidate for review, and `0.1.0` requires explicit release acceptance. Before 1.0, use a minor bump for incompatible changes and a patch bump for compatible fixes. Document schema and CLI changes separately. Update `Cargo.lock` with the package version and verify `noxlet --version`. The crate is not configured for registry publication.
+`Cargo.toml` is the version authority. Follow Semantic Versioning: for example, `0.1.1-rc.1` is a prerelease and `0.1.1` is stable. Before 1.0, use a minor bump for incompatible changes and a patch bump for compatible fixes. Document schema and CLI changes separately. Update `Cargo.lock` with the package version and verify `noxlet --version`. The crate is not configured for registry publication.
 
 Prepare local archives from a reviewed checkout with `just package` or `python3 scripts/package.py` using Python 3.9+ and the native toolchain. The script runs a locked release build, checks the executable version and includes the build's crate notices and Rust standard library notices. It writes one archive and its adjacent `.sha256` file under `target/dist/`. Keep these files together. Rebuilding the same version and target replaces its local pair. Do not mix builds from different source revisions.
 
@@ -46,7 +48,7 @@ Prepare local archives from a reviewed checkout with `just package` or `python3 
 
 Run `sh scripts/check-package.sh target/dist/<archive>.tar.gz` on the matching platform with Python 3 available. It verifies the checksum and file list, installs to a disposable home, checks the embedded guide and corrupt-copy rejection, replaces and restores the executable, and compares an offline queue before and after. This is a same-version rehearsal. For a real upgrade also test an earlier release and its documented state compatibility. See [operator instructions](docs/install.md).
 
-Local packaging is separate from publication. Before releasing, review notices, archive checksums, supported targets, signing and provenance, and obtain operator acceptance of the exact artifacts. A release tag would be `v` followed by the accepted version. No recipe here creates tags, uploads files or changes global settings.
+Local packaging is separate from publication. Before pushing a release tag, review notices, archive checksums, supported targets, signing and provenance, and obtain operator acceptance of the release commit and candidate builds. Pushing the tag authorizes a fresh matrix build and automatic publication. Local recipes never create tags or upload files.
 
 ## Local OpenCode integration
 

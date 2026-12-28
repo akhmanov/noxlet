@@ -1,0 +1,9 @@
+# Prebuilt release verification
+
+Base `263e624` is already tagged and published as [v0.1.0](https://github.com/akhmanov/noxlet/releases/tag/v0.1.0). Used the existing assets instead of issuing an earlier prerelease. No tag or published release was changed.
+
+- Downloaded all three v0.1.0 archives and sidecars. `shasum -a 256 -c` verified all three. Apple Silicon: 2,932,528 bytes, `scripts/check-package.sh` passed including offline intake, corruption rejection and rollback. Linux: verified the version and embedded guide in network-disabled Alpine containers on ARM64 and emulated x86-64.
+- The old Homebrew formula resolved only HEAD and required Rust. Local Homebrew loaded the new stable URL and digest with no formula dependencies; HEAD still points at `main` and selects Rust. The [tap workflow](https://github.com/akhmanov/homebrew-tap/actions/runs/52362469105) exercises installation and the offline test on hosted machines.
+- The tap refresh script verified public Release API digests and sidecars. A simulated older formula upgraded to the exact pinned formula; an identical version was a no-op. Missing assets, bad digests, changed same-version hashes, downgrades and prereleases were rejected. Scheduled updates use only the tap repository's token and require all installation jobs to pass.
+- `actionlint` 1.7.12 passed on both workflows. Exercised the release shell step with a stubbed publish command, real stable assets and a renamed prerelease set: six files selected, prerelease flags only for the suffix, missing and damaged archives refused. Actual tag publication and an automatic version-bump commit remain untested until a new release is approved.
+- `just check` passed on macOS: format, Clippy, 91 control-loop and 19 project tests and 30 strict OpenSpec validations. No model calls or changes to the operator's installed executables.

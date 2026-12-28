@@ -1,13 +1,19 @@
 # Install a Noxlet binary locally
 
-## Homebrew on macOS
+## Homebrew
+
+On Apple Silicon, Linux ARM64 or Linux x86-64, the [tap](https://github.com/akhmanov/homebrew-tap) installs the matching prebuilt binary and verifies its SHA-256. No Rust build is needed.
 
 ```sh
-brew install --HEAD akhmanov/tap/noxlet
-brew test --HEAD akhmanov/tap/noxlet
+brew install akhmanov/tap/noxlet
+brew test akhmanov/tap/noxlet
 ```
 
-The [tap](https://github.com/akhmanov/homebrew-tap) compiles the development branch with Rust. Update with `brew upgrade --fetch-HEAD akhmanov/tap/noxlet`. Stop active supervisors before changing versions. A manual installation in `~/.local/bin` can take precedence: check `type -a noxlet` or invoke `"$(brew --prefix)/bin/noxlet"` directly. Use `brew uninstall akhmanov/tap/noxlet` to remove the Homebrew installation.
+Stop active supervisors with the old executable before changing versions. Update with `brew upgrade akhmanov/tap/noxlet`. The tap checks for new stable releases daily. To remove the Homebrew copy, use `brew uninstall akhmanov/tap/noxlet`.
+
+If the earlier `--HEAD` installation finished, switch with `brew update`, `brew uninstall akhmanov/tap/noxlet`, then the regular install above. If you cancelled the download, just update Homebrew and run the regular install. A manual copy in `~/.local/bin` can take precedence: check `type -a noxlet` or invoke `"$(brew --prefix)/bin/noxlet"` directly.
+
+For development only, `brew install --HEAD akhmanov/tap/noxlet` compiles the `main` branch and can download hundreds of megabytes of build tools. Use `brew upgrade --fetch-HEAD akhmanov/tap/noxlet` for that installation.
 
 ## Prebuilt archives
 
