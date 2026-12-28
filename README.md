@@ -12,24 +12,32 @@ Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpe
 just run --help
 just run --version
 just check
-openspec status --change explain-worker-usage-and-failures
+openspec list
 ```
 
 `just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Try the offline queue
 
-Build with `just run --help`. From a directory you want to initialize, run the binary at `target/debug/noxlet` in the checkout (shown as `noxlet` below):
+Start at the checkout root with Rust stable and `just`. This builds the CLI, puts it on `PATH` for this shell and switches to a disposable project under `target/`. No provider account or running supervisor is needed.
 
 ```sh
-noxlet init
-noxlet task "Check whether the migration plan covers interrupted writes"
-noxlet task list
-noxlet status --json
+just run --help &&
+export PATH="$PWD/target/debug:$PATH" &&
+demo=$(mktemp -d "$PWD/target/noxlet-demo.XXXXXXXX") &&
+cd "$demo" &&
+export NOXLET_HOME="$demo/state" &&
+noxlet init &&
+noxlet team &&
+noxlet task "Check whether the migration plan covers interrupted writes" &&
+noxlet task list &&
+noxlet status --json &&
 noxlet worker list
 ```
 
-`init` creates [noxlet.yaml](examples/team/noxlet.yaml) with two members, default recipient `author` and permission to consult or delegate to `editor`. Other commands use the nearest project root.
+Expect `author` and `editor` in the [starter team](examples/team/noxlet.yaml). An `unresolved` model is normal offline. The receipt and `task list` should both show `t1` queued for `author`. `status` should show a stopped supervisor and `worker list` should say `No active workers.` Queuing a task does not run it.
+
+Continue in this shell for the next example. For a permanent project, open a fresh shell, add the built CLI to `PATH` again and run `noxlet init` in the intended directory. The checkout already has its own team.
 
 **Breaking change (schema 16):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
 
@@ -37,16 +45,16 @@ State lives under `~/.noxlet/projects/<project_id>/` by default. Set `NOXLET_HOM
 
 ## Manage one team
 
+Continue from the offline queue above. The first two tasks each create a discussion, so `Newsletter` is `th3` in this example. In an existing project, substitute the ID printed by `noxlet thread`.
+
 ```sh
-noxlet team
 noxlet team show author
 noxlet task --to author "Welcome new members of our reading group."
 noxlet thread "Newsletter" --with author,editor
-# Use the returned thread ID in place of th1.
-noxlet send --thread th1 "35 registered, 28 attended."
-noxlet ask --thread th1 --to editor "Which detail is missing?"
-noxlet thread show th1
-noxlet task --thread th1 --to author "Draft the newsletter."
+noxlet send --thread th3 "35 registered, 28 attended."
+noxlet ask --thread th3 --to editor "Which detail is missing?"
+noxlet thread show th3
+noxlet task --thread th3 --to author "Draft the newsletter."
 noxlet task list
 ```
 
