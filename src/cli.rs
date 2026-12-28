@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
@@ -423,20 +425,30 @@ impl Cli {
                 } else if let Some(title) = value["title"].as_str() {
                     println!("{} · {title}", value["id"].as_str().unwrap());
                     if let Some(messages) = value["messages"].as_array() {
+                        let deliveries = value["deliveries"].as_array().unwrap();
+                        let mut recipients = HashMap::<_, Vec<_>>::new();
+                        for delivery in deliveries {
+                            recipients
+                                .entry(delivery["message"].as_str().unwrap())
+                                .or_default()
+                                .push(delivery["member"].as_str().unwrap());
+                        }
                         for m in messages {
+                            let id = m["id"].as_str().unwrap();
+                            let reply = m["reply_to"]
+                                .as_str()
+                                .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
+                            let addressed =
+                                recipients.get(id).map_or_else(String::new, |members| {
+                                    format!(" -> {}", members.join(", "))
+                                });
                             println!(
-                                "{} {}: {}",
-                                m["id"].as_str().unwrap(),
+                                "{id} {}{reply}{addressed}: {}",
                                 m["sender"].as_str().unwrap(),
                                 m["text"].as_str().unwrap()
                             );
                         }
-                        for d in value["deliveries"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter(|d| d["state"] != "done")
-                        {
+                        for d in deliveries.iter().filter(|d| d["state"] != "done") {
                             println!(
                                 "{} {}: {} {}",
                                 d["id"].as_str().unwrap(),

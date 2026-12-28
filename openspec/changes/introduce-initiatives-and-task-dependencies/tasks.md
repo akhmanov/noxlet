@@ -11,6 +11,4 @@
 
 ## 3. Acceptance
 
-- [ ] 3.1 Exercise a finance goal end to end; review runtime and CLI, document checks and limitations.
-
-Fixture acceptance passed. Live qualification remains open: t2 stopped at `rework_limit` within the authorized 20 sessions. See `evidence.md`.
+**3.1 Retired, not passed.** The end-to-end finance goal stopped at `rework_limit` on t2 within the authorized 20 sessions. Fixture acceptance passed; live qualification failed. The goal protocol was superseded by ordinary assignments and member collaboration. Preserve the [trial evidence](evidence.md) rather than reopening this obsolete workflow.

@@ -1,5 +1,17 @@
 use super::*;
 
+fn show_thread_text(p: &Project) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .args(["thread", "show", "th1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[test]
 fn task_log_includes_notes_and_discussion_without_exposing_text() {
     let p = Project::new();
@@ -498,6 +510,17 @@ fn thread_delivery_failures_do_not_look_like_task_success() {
     p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
     let h = p.json(&["thread", "show", "th1"]);
     assert_eq!(h["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        h["deliveries"],
+        serde_json::json!([{
+            "id": "x1", "message": "m1", "member": "sam", "state": "failed",
+            "error": "worker_exit", "generation": 1
+        }])
+    );
+    assert_eq!(
+        show_thread_text(&p),
+        "th1 · General\nm1 operator -> sam: BAD_EXIT\nx1 sam: failed worker_exit\n"
+    );
     let log = p.json(&["log", "--task", "t1"]);
     assert_eq!(log["events"], serde_json::json!([]));
     let log = p.json(&["log", "--thread", "th1"]);
@@ -585,6 +608,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
     assert_eq!(event["recipients"], serde_json::json!(["kim"]));
     let q = p.json(&["ask", "--thread", "th1", "--to", "sam", "What is ready?"]);
     assert_eq!(p.json(&["task", "list"])["tasks"], serde_json::json!([]));
+    let queued = show_thread_text(&p);
     p.json(&["start"]);
     let h = p.until(&["thread", "show", "th1"], |h| {
         h["messages"].as_array().unwrap().len() == 8
@@ -596,8 +620,26 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
         .filter(|m| m["reply_to"] == q["id"])
         .collect::<Vec<_>>();
     assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["sender"], "sam");
-    assert_eq!(replies[0]["text"], "checked");
+    assert_eq!(
+        *replies[0],
+        serde_json::json!({
+            "id": "m8", "sender": "sam", "kind": "reply", "text": "checked", "reply_to": "m4"
+        })
+    );
+    assert_eq!(
+        h["messages"][1],
+        serde_json::json!({
+            "id": "m2", "sender": "operator", "kind": "message", "text": "check context",
+            "reply_to": null
+        })
+    );
+    assert_eq!(
+        h["deliveries"][0],
+        serde_json::json!({
+            "id": "x1", "message": "m2", "member": "kim", "state": "done",
+            "error": null, "generation": 1
+        })
+    );
     p.json(&["stop"]);
     p.json(&["start"]);
     p.json(&["stop"]);
@@ -608,6 +650,35 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
     assert_eq!(
         p.json(&["send", "--thread", "th1", "quiet"])["recipients"],
         serde_json::json!([])
+    );
+    assert_eq!(
+        show_thread_text(&p),
+        concat!(
+            "th1 · Planning\n",
+            "m1 operator: shared context\n",
+            "m2 operator -> kim, sam: check context\n",
+            "m3 operator -> kim: update\n",
+            "m4 operator -> sam: What is ready?\n",
+            "m5 kim [reply to m2]: checked\n",
+            "m6 sam [reply to m2]: checked\n",
+            "m7 kim [reply to m3]: checked\n",
+            "m8 sam [reply to m4]: checked\n",
+            "m9 operator: quiet\n",
+        )
+    );
+    assert_eq!(
+        queued,
+        concat!(
+            "th1 · Planning\n",
+            "m1 operator: shared context\n",
+            "m2 operator -> kim, sam: check context\n",
+            "m3 operator -> kim: update\n",
+            "m4 operator -> sam: What is ready?\n",
+            "x1 kim: queued \n",
+            "x2 sam: queued \n",
+            "x3 kim: queued \n",
+            "x4 sam: queued \n",
+        )
     );
     let log = p.json(&["log", "--thread", "th1"]);
     assert!(!log["events"].as_array().unwrap().is_empty());

@@ -56,8 +56,10 @@ Then assign them in an untracked `noxlet.local.yaml` for this repository:
 
 ```yaml
 team:
+  nox: {profile: reasoning}
   architect: {profile: reasoning}
   developer: {profile: coding}
+  tester: {profile: coding}
   reviewer: {profile: reasoning}
 ```
 
@@ -108,13 +110,16 @@ noxlet send --thread th1 "Keep this under 200 words."
 noxlet send --thread th1 --to author,editor --key brief-1 "Suggest a title."
 noxlet ask --thread th1 --to editor "Which claim needs a source?"
 noxlet thread list
+noxlet thread show th1
 noxlet thread show th1 --json
 noxlet task --thread th1 "Use the discussion to draft a brief"
 # On a new queue, the preceding messages used x1, x2 and x3.
 noxlet send --task t4 "Include attendance."
 ```
 
-Use returned IDs. A task gets its own thread unless `--thread` attaches it to an existing one. `send --task` without a recipient adds context for that task revision without interrupting or waking the worker. Plain `send` and `ask` use General and the same recipient rules as tasks. `noxlet "Hello"` and `noxlet @editor "Hello"` abbreviate `send`. Use explicit `send` for text matching a command. Messages are single lines up to 4096 bytes. `ask` queues one question and returns a receipt; read the answer by `reply_to` in `thread show`. Ordinary messages can also receive replies. Delivery IDs (`xN`) are separate from task IDs (`tN`). Their numeric portions can have gaps.
+Use returned IDs. A task gets its own thread unless `--thread` attaches it to an existing one. `send --task` without a recipient adds context for that task revision without interrupting or waking the worker. Plain `send` and `ask` use General and the same recipient rules as tasks. `noxlet "Hello"` and `noxlet @editor "Hello"` abbreviate `send`. Use explicit `send` for text matching a command. Messages are single lines up to 4096 bytes. `ask` queues one question and returns a receipt. Ordinary messages can also receive replies. Delivery IDs (`xN`) are separate from task IDs (`tN`). Their numeric portions can have gaps.
+
+`thread show` lists recipients from recorded deliveries (`m2 operator -> author, editor: Suggest a title.`), even after completion or subscription changes. Replies identify the original post (`m5 editor [reply to m2]: Try a shorter title.`). Context with no deliveries has no recipient label. Non-completed deliveries still appear below the messages with their ID, member, state and any error. Use `thread show --json` for the structured snapshot, including `reply_to` and delivery records.
 
 `--with` lists participants, not wakeups. `thread subscribe th1 editor` opts a member into operator message events in that thread. Explicit recipients and subscribers are deduplicated. A plain thread post wakes subscribers only. `thread unsubscribe th1 editor` revokes pending subscription-only admission. Questions, task notes, member messages and replies do not broadcast. Thread history is shared context; use separate threads for separate audiences. The last 16 matching messages (up to 32 KiB) and up to four current decision records are available independently of native sessions. `--key` on `send` or `ask` makes identical client submissions replay-safe across restarts. Reusing the key for a different request fails with `message_conflict`.
 

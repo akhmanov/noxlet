@@ -12,7 +12,7 @@ Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpe
 just run --help
 just run --version
 just check
-openspec status --change enable-member-collaboration
+openspec status --change dogfood-autonomous-team-development
 ```
 
 `just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -62,7 +62,9 @@ just run team show reviewer
 just run config show --effective --json
 ```
 
-Choose your own models in `noxlet.local.yaml` or a user profile. See [portable configuration and skills](docs/cli.md#portable-configuration-and-skills). The bundled members have no project tools. The architect can [delegate](docs/cli.md#member-delegation) to the developer or reviewer; the developer can delegate to the reviewer. The whole request has a six-run budget and shares one worker slot. Live trials use a separate project and worker home.
+In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. It can [delegate](docs/cli.md#member-delegation) to `architect`, `developer`, `tester` and `reviewer`. Address any member directly with `task --to`. The four specialists request project tools and require `NOXLET_PROFILE=trusted`. Their assignments share one slot and a 13-run budget per root task, including resumptions. The starter team created by `init` is separate.
+
+Choose your own models in `noxlet.local.yaml` or a user profile. See [portable configuration and skills](docs/cli.md#portable-configuration-and-skills) and [the isolated trial setup](ROADMAP.md#first-team-trial).
 
 ## Supervise a trusted project
 
@@ -88,6 +90,6 @@ Use `noxlet report --json` for results, handoffs and observed usage. See [recove
 | Question | Read |
 | --- | --- |
 | What does Noxlet do? | [Product and terms](PRODUCT.md) · [Delivery sequence](ROADMAP.md) |
-| What must a client observe? | [CLI contract](docs/cli.md) · [Active changes](openspec/changes/) |
+| What must a client observe? | [CLI contract](docs/cli.md) · [OpenSpec change index](openspec/README.md) |
 | How is it built? | [Architecture](ARCHITECTURE.md) · [Test policy](TESTS.md) · [Review](REVIEW.md) |
 | Where should a coding agent start? | [Agent instructions](AGENTS.md) |

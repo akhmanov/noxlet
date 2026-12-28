@@ -1,12 +1,18 @@
-default_member: architect
+default_member: nox
 limits:
   concurrency: 1
-  max_runs_per_task: 6
+  max_runs_per_task: 13
   max_delegation_depth: 2
 team:
+  nox:
+    permissions: {delegate: [architect, developer, tester, reviewer]}
   architect:
+    tools: project
     permissions: {delegate: [developer, reviewer], communicate: [developer, reviewer]}
   developer:
+    tools: project
     permissions: {delegate: [reviewer], communicate: [architect, reviewer]}
+  tester: {tools: project}
+  reviewer: {tools: project}
 skills:
   paths: [.opencode/skills]
