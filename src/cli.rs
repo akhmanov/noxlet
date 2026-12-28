@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
-use crate::{Error, decisions, events, missions, project::Project, store, supervisor};
+use crate::{Error, decisions, events, goals, operator, project::Project, store, supervisor};
 
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -19,29 +19,61 @@ enum Command {
     Init,
     /// Show the nearest project's local state.
     Status,
-    /// Inspect local engineering checks, reviews and delivery commits.
+    /// Show the project's coordinator and named team.
+    Agents,
+    /// Queue a task, optionally choosing an agent, a role template or a workflow.
+    Task {
+        title: String,
+        #[arg(long,conflicts_with_all=["role","workflow"])]
+        agent: Option<String>,
+        #[arg(long, conflicts_with = "workflow")]
+        role: Option<String>,
+        #[arg(long)]
+        workflow: Option<String>,
+    },
+    /// List or inspect YAML roles.
+    Roles {
+        #[command(subcommand)]
+        action: Option<operator::Roles>,
+    },
+    /// List or inspect project workflows.
+    Workflows {
+        #[command(subcommand)]
+        action: Option<operator::Workflows>,
+    },
+    /// Inspect or save model and concurrency preferences.
+    Config {
+        #[command(subcommand)]
+        action: Option<operator::Config>,
+    },
+    /// Leave guidance for a task ID or the next lead round.
+    Message { target: String, text: String },
+    /// Read guidance history for a task ID or lead.
+    Messages { target: String },
+    /// Inspect task results and resource usage.
     Report,
+    /// Confirm termination of a lost coordinator round while stopped.
+    ReconcileLead {
+        round: i64,
+        #[arg(long)]
+        confirm_stopped: bool,
+    },
     /// List or add local goals.
     Goals {
         #[command(subcommand)]
-        action: Option<missions::Goal>,
+        action: Option<goals::Goal>,
     },
-    /// Inspect or authorize bounded discovery in lead mode.
-    Missions {
-        #[command(subcommand)]
-        action: Option<missions::Mission>,
-    },
-    /// Supervise one local worker in the foreground.
+    /// Supervise project workers in the foreground.
     Run,
     /// Start a background supervisor and wait for recovery.
     Start,
-    /// Prevent new admissions without stopping the current run.
+    /// Prevent new assignments without stopping active runs.
     Pause,
     /// Resume admission of queued tasks.
     Resume,
     /// Drain the active run and stop the supervisor.
     Stop,
-    /// List local tasks in queue order or add a task.
+    /// Inspect or recover queued work.
     Backlog {
         #[command(subcommand)]
         action: Option<Backlog>,
@@ -80,12 +112,15 @@ enum Decision {
 
 #[derive(Subcommand)]
 enum Backlog {
-    /// Queue a local analysis task.
-    Add {
-        title: String,
-        /// Pin a named analysis or development workflow from noxlet.toml.
+    /// Restart a failed or interrupted task in a fresh attempt.
+    Retry { id: String },
+    /// Resolve a stopped ambiguous attempt by exact generation.
+    Reconcile {
+        id: String,
         #[arg(long)]
-        workflow: Option<String>,
+        generation: i64,
+        #[arg(long)]
+        confirm_stopped: bool,
     },
 }
 
@@ -102,8 +137,164 @@ impl Cli {
             _ => Project::discover()?,
         };
         match &self.command {
+            Command::Agents => {
+                let team = &project.team;
+                if self.json {
+                    println!("{}", json!(team));
+                } else {
+                    for (id, a) in std::iter::once(("leader", &team.leader))
+                        .chain(team.agents.iter().map(|(id, a)| (id.as_str(), a)))
+                    {
+                        println!(
+                            "{id}  {}  {}  {}",
+                            a.role,
+                            a.model.as_deref().unwrap_or("default"),
+                            json!(a.session).as_str().unwrap()
+                        );
+                    }
+                }
+            }
+            Command::Roles { action } => {
+                let result = operator::roles(&project, action.as_ref())?;
+                if self.json {
+                    println!("{result}");
+                } else if let Some(text) = result["instructions"].as_str() {
+                    println!("{}\n{text}", result["name"].as_str().unwrap());
+                } else {
+                    for role in records(&result, "roles") {
+                        println!("{}", role["name"].as_str().unwrap());
+                    }
+                }
+            }
+            Command::Workflows { action } => {
+                let result = operator::workflows(&project, action.as_ref())?;
+                if self.json {
+                    println!("{result}");
+                } else {
+                    for flow in records(&result, "workflows") {
+                        let name = flow["name"].as_str().unwrap();
+                        let steps = flow["steps"].as_array().unwrap();
+                        println!(
+                            "{name}  {}",
+                            steps
+                                .iter()
+                                .map(|s| s.as_str().unwrap())
+                                .collect::<Vec<_>>()
+                                .join(" → ")
+                        );
+                    }
+                }
+            }
+            Command::Config { action } => {
+                let result = operator::config(&project, action.as_ref())?;
+                if self.json {
+                    println!("{result}");
+                } else {
+                    println!(
+                        "Saved preferences (applied at startup; environment overrides take priority)"
+                    );
+                    for (name, row) in std::iter::once(("Default", &result)).chain(
+                        result["roles"]
+                            .as_object()
+                            .unwrap()
+                            .iter()
+                            .map(|(name, v)| (name.as_str(), v)),
+                    ) {
+                        println!(
+                            "{name}  model: {}  workers: {}",
+                            row["model"].as_str().unwrap_or("—"),
+                            row["workers"]
+                                .as_u64()
+                                .map_or_else(|| "—".to_owned(), |v| v.to_string())
+                        );
+                    }
+                }
+            }
+            Command::Message { target, text } => {
+                let result = operator::messages(&project, target, Some(text))?;
+                if self.json {
+                    println!("{result}");
+                } else {
+                    println!(
+                        "Saved guidance #{} for {target}. Applies to future runs only.",
+                        result["id"]
+                    );
+                }
+            }
+            Command::Messages { target } => {
+                let result = operator::messages(&project, target, None)?;
+                if self.json {
+                    println!("{result}");
+                } else {
+                    for m in records(&result, "messages") {
+                        let state = if m["current"] == false {
+                            "superseded"
+                        } else if m["round"].is_number() || m["generation"].is_number() {
+                            "captured"
+                        } else {
+                            "not captured"
+                        };
+                        println!("#{} [{state}] {}", m["id"], m["text"].as_str().unwrap());
+                    }
+                }
+            }
+            Command::Task {
+                title,
+                role,
+                workflow,
+                agent,
+            } => {
+                let task = store::enqueue(
+                    &project,
+                    title,
+                    workflow.as_deref(),
+                    role.as_deref(),
+                    agent.as_deref(),
+                )?;
+                if self.json {
+                    println!("{}", json!(task));
+                } else {
+                    println!("Queued {}: {}", task.id, task.title);
+                }
+            }
+            Command::ReconcileLead {
+                round,
+                confirm_stopped,
+            } => {
+                let result = store::reconcile_lead(&project, *round, *confirm_stopped)?;
+                if self.json {
+                    println!("{result}");
+                } else {
+                    println!("Released lead round {round}.");
+                }
+            }
+            Command::Backlog {
+                action: Some(Backlog::Retry { id }),
+            } => {
+                let value = store::recover(&project, id, None, false)?;
+                if self.json {
+                    println!("{value}");
+                } else {
+                    println!("Queued {id} for retry.");
+                }
+            }
+            Command::Backlog {
+                action:
+                    Some(Backlog::Reconcile {
+                        id,
+                        generation,
+                        confirm_stopped,
+                    }),
+            } => {
+                let value = store::recover(&project, id, Some(*generation), *confirm_stopped)?;
+                if self.json {
+                    println!("{value}");
+                } else {
+                    println!("{id}: {}", value["state"].as_str().unwrap());
+                }
+            }
             Command::Report => {
-                let report = crate::engineering::report(&project)?;
+                let report = store::report(&project)?;
                 if self.json {
                     println!("{report}");
                 } else {
@@ -115,25 +306,41 @@ impl Cli {
                             task["title"].as_str().unwrap()
                         );
                         for key in [
-                            "base", "worktree", "tree", "review", "feedback", "delivery", "branch",
-                            "commit", "error",
+                            "goal_id",
+                            "acceptance",
+                            "workflow",
+                            "step",
+                            "result",
+                            "error",
                         ] {
                             if let Some(value) = task[key].as_str() {
                                 println!("  {key}: {value}");
                             }
                         }
-                        for check in task["checks"].as_array().unwrap() {
-                            println!(
-                                "  {}: exit {}",
-                                check["command"].as_str().unwrap(),
-                                check["exit"]
-                            );
-                        }
+                    }
+                    for usage in report["usage"].as_array().unwrap() {
+                        let number = |key: &str| {
+                            if usage[key].is_null() {
+                                "unknown".to_owned()
+                            } else {
+                                usage[key].to_string()
+                            }
+                        };
+                        println!(
+                            "{} ({})  {} runs, {} ms, tokens in/out: {}/{}, reported cost: {}",
+                            usage["role"].as_str().unwrap(),
+                            usage["model"].as_str().unwrap(),
+                            usage["runs"],
+                            usage["elapsed_ms"],
+                            number("input_tokens"),
+                            number("output_tokens"),
+                            number("cost")
+                        );
                     }
                 }
             }
             Command::Goals { action } => {
-                let result = missions::goals(&project, action.as_ref())?;
+                let result = goals::goals(&project, action.as_ref())?;
                 if self.json {
                     println!("{result}");
                 } else {
@@ -144,32 +351,38 @@ impl Cli {
                             goal["title"].as_str().unwrap(),
                             goal["criteria"].as_str().unwrap()
                         );
-                    }
-                }
-            }
-            Command::Missions { action } => {
-                let result = missions::missions(&project, action.as_ref())?;
-                if self.json {
-                    println!("{result}");
-                } else {
-                    for m in records(&result, "missions") {
-                        let state = if m["enabled"] == false {
-                            "disabled"
-                        } else if m["ready"] == true {
-                            "ready"
-                        } else {
-                            m["last_result"].as_str().unwrap()
-                        };
-                        println!(
-                            "{}  {}  {}  {}  remaining: {}",
-                            m["id"].as_str().unwrap(),
-                            m["goal_id"].as_str().unwrap(),
-                            m["workflow"].as_str().unwrap(),
-                            state,
-                            m["remaining"]
-                        );
-                        if let Some(reason) = m["reason"].as_str() {
-                            println!("  {reason}");
+                        if let Some(state) = goal["state"].as_str() {
+                            println!(
+                                "  {state} · {} · priority {}",
+                                goal["autonomy"].as_str().unwrap(),
+                                goal["priority"]
+                            );
+                            if let Some(plan) = goal["plan"].as_array() {
+                                for (i, item) in plan.iter().enumerate() {
+                                    println!(
+                                        "  {}. {} — {}",
+                                        i + 1,
+                                        item["title"].as_str().unwrap_or_default(),
+                                        item["agent"]
+                                            .as_str()
+                                            .or_else(|| item["role"].as_str())
+                                            .unwrap_or("workflow or temporary agent")
+                                    );
+                                }
+                            }
+                            if let Some(summary) = goal["assessment"].as_str() {
+                                println!("  {summary}");
+                            }
+                            if let Some(action) = match state {
+                                "plan_pending" | "task_pending" => Some("approve"),
+                                "result_pending" => Some("accept"),
+                                _ => None,
+                            } {
+                                println!(
+                                    "  Next: noxlet goals {action} {}",
+                                    goal["id"].as_str().unwrap()
+                                );
+                            }
                         }
                     }
                 }
@@ -252,6 +465,7 @@ impl Cli {
                     println!("{}", json!({"project_id": project.id}));
                 } else {
                     println!("Initialized project {}", project.id);
+                    println!("Edit noxlet.yaml, then run `noxlet agents` to inspect the team.");
                 }
             }
             Command::Status => {
@@ -275,7 +489,7 @@ impl Cli {
                     }
                     println!("Profile: {}", state["profile"].as_str().unwrap());
                     let lead = &state["lead"];
-                    if lead["enabled"] == true || lead["state"] == "needs_reconciliation" {
+                    if lead["round"] != 0 {
                         println!(
                             "Lead round {}: {} {} {} {}",
                             lead["round"],
@@ -285,16 +499,6 @@ impl Cli {
                             lead["reason"].as_str().unwrap_or_default()
                         );
                     }
-                }
-            }
-            Command::Backlog {
-                action: Some(Backlog::Add { title, workflow }),
-            } => {
-                let task = store::enqueue(&project, title, workflow.as_deref())?;
-                if self.json {
-                    println!("{}", json!(task));
-                } else {
-                    println!("Queued {}: {}", task.id, task.title);
                 }
             }
             Command::Backlog { action: None } => {
@@ -307,23 +511,14 @@ impl Cli {
                     println!("ID\tSTATE\tTITLE");
                     for task in tasks {
                         println!("{}\t{}\t{}", task.id, task.state, task.title);
-                        if let Some(mission) = task.mission_id {
-                            println!("  Mission: {mission}");
+                        if let Some(id) = task.goal_id {
+                            println!("  Goal: {id}");
+                        }
+                        if !task.blocked_by.is_empty() {
+                            println!("  Blocked by: {}", task.blocked_by.join(", "));
                         }
                         if let Some(flow) = task.workflow {
-                            println!(
-                                "  {}: {} (rework {}/{})",
-                                flow.name,
-                                flow.step.name(),
-                                flow.reworks,
-                                flow.max_rework
-                            );
-                            if let Some(feedback) = flow.feedback {
-                                println!("  Feedback: {feedback}");
-                            }
-                            if let Some(review) = flow.review {
-                                println!("  Review: {review}");
-                            }
+                            println!("  Agent: {}", flow.step);
                         }
                         if let Some(detail) = task.evidence.or(task.error) {
                             println!("  {detail}");
@@ -341,15 +536,22 @@ impl Cli {
                 } else {
                     for worker in workers {
                         if worker["role"] == "lead" {
-                            println!("Lead round {} (PID {})", worker["round"], worker["pid"]);
+                            println!(
+                                "Lead round {}  {} (PID {})",
+                                worker["round"],
+                                worker["model"].as_str().unwrap_or_default(),
+                                worker["pid"]
+                            );
                             continue;
                         }
                         println!(
-                            "{} {} attempt {} (PID {})",
+                            "{} {} attempt {} (PID {})  {}  {}",
                             worker["role"].as_str().unwrap(),
                             worker["task_id"].as_str().unwrap(),
                             worker["generation"],
-                            worker["pid"]
+                            worker["pid"],
+                            worker["model"].as_str().unwrap_or_default(),
+                            worker["title"].as_str().unwrap_or_default()
                         );
                     }
                 }

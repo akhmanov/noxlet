@@ -1,0 +1,20 @@
+autonomy: supervised
+max_workers: 2
+leader:
+  role: coordinator
+roles:
+  coordinator:
+    instructions: Plan the work, delegate to the team and report progress to the operator.
+    session: persistent
+  writer:
+    instructions: Prepare a clear answer using the supplied material.
+    # model: provider/model
+    session: per-task
+agents:
+  author:
+    role: writer
+  editor:
+    role: writer
+    instructions: Edit the draft for clarity and return the final text.
+workflows:
+  brief: [author, editor]

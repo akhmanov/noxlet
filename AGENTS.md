@@ -5,8 +5,9 @@ This is the standalone Noxlet repository. Answer in the user's language; write c
 ## Start here
 
 1. Inspect `git status --short --branch` and `openspec list --json`. Use the named change, otherwise the single matching active change. Ask if ambiguous. Preserve unrelated work. For a new outcome, propose a change before implementation.
-2. Read its proposal, design, deltas and tasks. Use [PRODUCT.md](PRODUCT.md) for intent and vocabulary, [ROADMAP.md](ROADMAP.md) for sequencing and [ARCHITECTURE.md](ARCHITECTURE.md) for ownership and invariants. [docs/cli.md](docs/cli.md) is a target, not proof of availability. Verify actual behavior against the binary and tests.
+2. Read its proposal, design, deltas and tasks. Use [PRODUCT.md](PRODUCT.md) for intent and vocabulary, [ROADMAP.md](ROADMAP.md) for sequencing and [ARCHITECTURE.md](ARCHITECTURE.md) for ownership and invariants. Verify [docs/cli.md](docs/cli.md) against the binary and tests.
 3. Use the local `ponytail` skill for development. Prefer the smallest complete change and existing dependencies. Add a crate when the immediate behavior justifies it. Keep a single package until isolation has a measured benefit.
+4. Do not accumulate backward compatibility. Replace obsolete behavior in the same change unless the operator explicitly requires compatibility. Follow the [compatibility policy](CONTRIBUTING.md#compatibility-policy).
 
 ## Execute
 

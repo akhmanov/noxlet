@@ -1,95 +1,95 @@
 #!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo 'opencode v2.5.1'; exit; fi
-if [ "$2" = --help ]; then echo '--format json --model --standalone'; exit; fi
-test "$1 $2 $3 $4 $5 $6" = 'run --standalone --format json --model test/fixture'
+if [ "$2" = --help ]; then echo '--format json --model --standalone --session'; exit; fi
+test "$1 $2 $3 $4 $5" = 'run --standalone --format json --model'
+case "$6" in test/fixture|test/special) ;; *) exit 1 ;; esac
 test -z "${NOXLET_TRUSTED_PROJECT:-}${SECRET_TOKEN:-}"
 payload='{"status":"completed","evidence":"checked"}'
-session=ses_test
-if [ "${7#Discover }" != "$7" ]; then
-  grep -q 'tool.use' opencode.json
-  case "${7#*Input: }" in
-    *COOL_GOAL*) echo '{"type":"error","error":{"statusCode":429,"responseHeaders":{"retry-after":"120"}}}'; exit 1 ;;
-    *'Context check'*) payload='{"status":"candidate","title":"CHECK_CONTEXT","reason":"Verify scope"}' ;;
-    *DUP_GOAL*) payload='{"status":"candidate","title":"check recovery","reason":"Missing analysis"}' ;;
-    *SLOW_GOAL*) sleep 1; payload='{"status":"candidate","title":"cancel me","reason":"Missing analysis"}' ;;
-    *MISSION_RESULT*) payload='{"status":"idle","reason":"Goal covered"}' ;;
-    *'verified result'*) payload='{"status":"candidate","title":"MISSION_RESULT","reason":"Check recovery","question":"Which target?"}' ;;
+session=${9:-ses_$$}
+if [ "${7#*REMEMBER}" != "$7" ]; then
+  test -z "${8:-}"; session=ses_stable
+elif [ "${7#*RECALL}" != "$7" ]; then
+  test "${8:-} ${9:-}" = '--session ses_stable'; session=ses_stable
+elif [ "${7#*SESSION_MISMATCH}" != "$7" ]; then
+  test "${8:-} ${9:-}" = '--session ses_stable'; session=ses_unexpected
+elif [ "${7#*LOCAL_TOOLS}" != "$7" ]; then
+  test -f noxlet.yaml
+  session=ses_local
+elif [ "${7#*ASSIGN_ME}" != "$7" ]; then
+  test "$6" = test/special
+  case "$7" in
+    'Triage '*bob*) session=ses_leader; payload='{"status":"delegate","task_id":"t1","role":"bob","reason":"Specialist"}' ;;
+    'Role: bob.'*'Keep it formal.'*) grep -q deny opencode.json; session=ses_bob; payload='{"status":"completed","evidence":"Assigned to Bob"}' ;;
     *) exit 1 ;;
   esac
+elif [ "${7#*TEMP_TEAM}" != "$7" ]; then
+  case "$7" in
+    'Plan one '*) session=ses_leader; payload='{"status":"plan","tasks":[{"title":"Write intro","role":"author","acceptance":"Intro","depends_on":[]},{"title":"Conclude","temporary":"Summarize clearly","acceptance":"Conclusion","depends_on":[1]}]}' ;;
+    'Role: temp-'*'Write for a local audience.'*) test "$6" = test/fixture; session=ses_intro; payload='{"status":"completed","evidence":"Intro ready"}' ;;
+    'Role: temp-'*'Summarize clearly'*'Intro ready'*) session=ses_end; payload='{"status":"completed","evidence":"Summary ready"}' ;;
+    'Assess the goal'*'Summary ready'*) session=ses_leader; payload='{"status":"assessment","met":true,"summary":"Both ready"}' ;;
+    *) exit 1 ;;
+  esac
+elif [ "${7#*BRIEF_GOAL}" != "$7" ]; then
+  test "$6" = test/special
+  case "$7" in
+    'Plan one '*"Coordinate the publication."*bob*) session=ses_leader; payload='{"status":"plan","tasks":[{"title":"Compose","agent":"bob","acceptance":"One brief","depends_on":[]}]}' ;;
+    'Role: bob.'*) test -z "${8:-}"; payload='{"status":"completed","evidence":"A local brief"}' ;;
+    'Assess the goal'*'A local brief'*) test "${8:-} ${9:-}" = '--session ses_leader'; session=ses_leader; payload='{"status":"assessment","met":true,"summary":"Brief complete"}' ;;
+    *) exit 1 ;;
+  esac
+elif [ "${7#*HANDOFF}" != "$7" ] || [ "${7#*NEW_WORK}" != "$7" ]; then
+  grep -q deny opencode.json
+  case "$7" in
+    'Role: alice.'*'Keep it short.'*NEW_WORK*) test -z "${8:-}"; session=ses_other; payload='{"status":"completed","evidence":"Separate session"}' ;;
+    'Role: alice.'*'Keep it short.'*Readers*) test "${8:-} ${9:-}" = '--session ses_alice'; session=ses_alice; payload='{"status":"completed","evidence":"Brief notes"}' ;;
+    'Role: alice.'*'Write for a local audience.'*'Keep it short.'*) test "$6" = test/fixture; session=ses_alice; payload='{"status":"needs_input","question":"Who?"}' ;;
+    'Role: bob.'*'Keep it formal.'*'Brief notes'*) test "$6" = test/special; test -z "${8:-}"; session=ses_bob; payload='{"status":"completed","evidence":"Formal brief"}' ;;
+    *) exit 1 ;;
+  esac
+elif [ "${7#Plan one }" != "$7" ]; then
+  payload='{"status":"plan","tasks":[{"title":"GATHER","acceptance":"Facts","depends_on":[],"question":"Which region?"},{"title":"CONDENSE","acceptance":"Short brief","depends_on":[1]}]}'
+  case "$7" in
+    *PARALLEL_*)
+      case "$7" in *PARALLEL_sam*) who=sam ;; *) who=kim ;; esac
+      payload=$(printf '{"status":"plan","tasks":[{"title":"HANG","agent":"%s","acceptance":"Ready","depends_on":[]}]}' "$who") ;;
+    *SLOW_PLAN*) sleep 1 ;;
+    *INVALID_PLAN*) payload='{"status":"plan","tasks":[{"title":"cycle","acceptance":"bad","depends_on":[1]}]}' ;;
+  esac
+elif [ "${7#Assess the goal}" != "$7" ]; then
+  case "$7" in *'Completed city brief'*|*PARALLEL_*) payload='{"status":"assessment","met":true,"summary":"Complete"}' ;; *) exit 1 ;; esac
 elif [ "${7#Triage }" != "$7" ]; then
-  test ! -f noxlet.toml
+  test ! -f noxlet.yaml
   grep -q 'tool.use' opencode.json
   grep -q 'deny' opencode.json
-  payload='{"status":"delegate","task_id":"t1","role":"analyst","reason":"Ready"}'
+  payload='{"status":"delegate","task_id":"t1","role":"sam","reason":"Ready"}'
   case "${7#*Input: }" in
-    *'"workflow":"development"'*) payload='{"status":"delegate","task_id":"t1","role":"developer","reason":"Build it"}' ;;
-    *URGENT*) payload='{"status":"delegate","task_id":"t2","role":"reviewer","reason":"Higher impact"}' ;;
+    *URGENT*) payload='{"status":"delegate","task_id":"t2","role":"kim","reason":"Higher impact"}' ;;
     *DEFER*) payload='{"status":"idle","reason":"Low impact"}' ;;
     *blue*) ;;
     *CHOICE*) payload='{"status":"ask","task_id":"t1","question":"Which color?","options":["blue","red"],"recommendation":"blue"}' ;;
-    *independent*) payload='{"status":"delegate","task_id":"t2","role":"analyst","reason":"Independent"}' ;;
+    *independent*) payload='{"status":"delegate","task_id":"t2","role":"sam","reason":"Independent"}' ;;
     *ESCALATE*) payload='{"status":"delegate","task_id":"t1","role":"admin","reason":"Override"}' ;;
-    *UNKNOWN*) payload='{"status":"delegate","task_id":"t9","role":"reviewer","reason":"Other"}' ;;
+    *UNKNOWN*) payload='{"status":"delegate","task_id":"t9","role":"kim","reason":"Other"}' ;;
     *SELF_APPROVE*) payload='{"status":"answer","task_id":"t1","answer":"approved"}' ;;
     *TOOL*) echo '{"type":"tool_use","sessionID":"ses_test"}' ;;
     *SLOW*) sleep 1 ;;
     *LIMITED*) echo '{"type":"error","error":{"statusCode":429}}'; exit 1 ;;
   esac
-elif [ "${7#Role: developer}" != "$7" ]; then
-  test -f .git
-  case "$7" in *GUARDED*)
-    case "${OPENCODE_CONFIG_CONTENT:-}" in *'shell:*'*'external_directory:*'*'subagent:*'*) ;; *) exit 1 ;; esac ;;
-  esac
-  session=ses_$$
-  case "$7" in *REUSED*) session=ses_shared ;; esac
+elif [ "${7#*GUIDED}" != "$7" ]; then
+  case "$7" in *'First instructions'*) payload='{"status":"completed","evidence":"Original guidance used"}' ;; *) exit 1 ;; esac
+elif [ "${7#*CITY_BRIEF}" != "$7" ]; then
   case "$7" in
-    *EMPTY*) ;;
-    *)
-      printf 'from slot import first_free\nassert first_free(540,600,30,[(540,547)]) == 547\nassert first_free(0,20,21,[]) is None\n' > test_slot.py
-      case "$7" in
-        *'Add boundary test'*) echo '# reviewed' >> slot.py; echo 'assert first_free(0,60,30,[(30,60)]) == 0' >> test_slot.py ;;
-        *'test_slot.py exited 1'*) printf 'def first_free(start,end,duration,busy):\n    for a,b in sorted(busy):\n        if start+duration <= min(a,end): return start\n        start=max(start,b)\n    return start if start+duration <= end else None\n' > slot.py ;;
-        *FAIL_ALWAYS*|*SLOTCHECK*) printf 'def first_free(*args): return 0\n' > slot.py ;;
-        *) printf 'def first_free(start,end,duration,busy):\n    return next((t for t in range(start,end-duration+1) if all(t+duration<=a or t>=b for a,b in busy)),None)\n' > slot.py ;;
-      esac
-      case "$7" in *BINARY*) printf '\000\001' > binary.dat ;; *OVERSIZE*) head -c 52000 /dev/zero | tr '\000' x > big.txt ;; esac
-      case "$7" in *FAIL_ALWAYS*) echo 'raise AssertionError' >> test_slot.py ;; esac ;;
+    'Role: alice.'*North*GATHER*) payload='{"status":"completed","evidence":"32000"}' ;;
+    'Role: bob.'*GATHER*32000*) payload='{"status":"completed","evidence":"Population 32000"}' ;;
+    'Role: alice.'*'Population 32000'*) payload='{"status":"completed","evidence":"Draft city brief"}' ;;
+    'Role: bob.'*'Draft city brief'*) payload='{"status":"completed","evidence":"Completed city brief"}' ;;
+    *) exit 1 ;;
   esac
-elif [ "${7#Role: engineering reviewer}" != "$7" ]; then
-  grep -q 'deny' opencode.json
-  test ! -f .git
-  session=ses_$$
-  case "$7" in *REUSED*) session=ses_shared ;; *SLOW_REVIEW*) sleep 1 ;; esac
-  case "$7" in *'+def first_free'*'test_slot.py'*) ;; *) exit 1 ;; esac
-  payload='{"status":"approved","review":"Verified diff"}'
-  case "$7" in *'# reviewed'*) ;; *SLOTCHECK*) payload='{"status":"rework","feedback":"Add boundary test"}' ;; esac
 else
+  printf '%s\n' "$7" >> calls
 case "$7" in
-  *CHECK_CONTEXT*) case "$7" in *'Context check'*'verified result'*|*'verified result'*'Context check'*) ;; *) exit 1 ;; esac ;;
-  *CHECKOUT*) test "$(cat input)" = committed; test -f .git ;;
-  *MISSION_RESULT*) grep -q 'deny' opencode.json; case "$7" in *'keep original'*) ;; *) exit 1 ;; esac ;;
-  *) printf '%s\n' "$7" >> calls ;;
-esac
-case "$7" in
-  *'Workflow: checked.'*)
-    session=ses_$$
-    case "$7" in *SAME_SESSION*) session=ses_same ;; esac
-    case "$7" in
-      *FORGED*) payload='{"status":"approved","review":"I approve"}' ;;
-      *'Role: analyst'*REPEAT_QUERY*) payload='{"status":"needs_input","question":"More scope?"}' ;;
-      *'Role: analyst'*'Check boundary'*) payload='{"status":"completed","evidence":"corrected draft"}' ;;
-      *'Role: analyst'*) payload='{"status":"completed","evidence":"initial draft"}' ;;
-      *NO_VERDICT*) ;;
-      *REDO*) payload='{"status":"rework","feedback":"Check boundary"}' ;;
-      *'corrected draft'*|*'include edges'*) payload='{"status":"approved","review":"Verified independently"}' ;;
-      *MISSION_RESULT*) payload='{"status":"rework","feedback":"Check boundary"}' ;;
-      *CLARIFY*) payload='{"status":"needs_input","question":"Include edge cases?"}' ;;
-      *CORRECT*) touch review-ready; i=0; while [ ! -e release ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-        payload='{"status":"rework","feedback":"Check boundary"}' ;;
-      *'initial draft'*) payload='{"status":"approved","review":"Verified independently"}' ;;
-      *) exit 1 ;;
-    esac ;;
   *'"answer":"alpha"'*|*'"answer":"beta"'*) ;;
   *ASK*) payload='{"status":"needs_input","question":"Which scope?","options":["alpha","beta"],"recommendation":"alpha"}' ;;
   *HANG*) i=0; while [ ! -e release ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;;
@@ -108,7 +108,7 @@ fi
 printf '{"type":"step_start","sessionID":"%s","part":{"type":"step-start"}}\n' "$session"
 case "$7" in *FORBIDDEN*) echo '{"type":"tool_use","sessionID":"ses_test"}' ;; esac
 case "$7" in *FORBIDDEN_LONG*) exec sleep 15 ;; esac
-escaped=$(printf '%s' "$payload" | sed 's/"/\\"/g')
+escaped=$(printf '%s' "$payload" | sed 's/\\/\\\\/g;s/"/\\"/g')
 printf '{"type":"text","sessionID":"%s","part":{"type":"text","text":"%s"}}\n' "$session" "$escaped"
-printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"stop"}}\n' "$session"
+printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"stop","tokens":{"input":6,"output":2},"cost":0.01}}\n' "$session"
 case "$7" in *BAD_EXIT*) echo 'secret-value' >&2; exit 1 ;; esac

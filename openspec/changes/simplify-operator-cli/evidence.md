@@ -1,0 +1,10 @@
+# Operator CLI verification · 2026-12-27
+
+Working tree on `change/simplify-operator-cli`, based on `3e8548c` with the preceding uncommitted changes. macOS, isolated temporary projects and fixture executables. `just check` passed formatting, Clippy, 101 control-loop tests, nine project tests and nine strict OpenSpec validations. `git diff --check` passed.
+
+- Initially the four new scenarios failed at command parsing. The compiled CLI now lists project files and inline workflows, handles a multiline role on stdin and queues one role without TOML. `tests/operator/mod.rs` verifies that the worker uses the pinned instructions after edits; conflicting creation, symlink replacement, traversal and ambiguous selection are refused. The existing test dependency `tempfile` now supports same-directory atomic role replacement at runtime.
+- Followed `config set` through SQLite and supervisor startup to the worker view. A saved default works without a model environment variable. An explicit role override appears as the actual run route, without changing the saved preference. Out-of-range concurrency and invalid model IDs are rejected. An old schema initially returned a missing-table error; schema 10 now supports inspection and requests explicit initialization for new commands.
+- Followed offline guidance through the claim transaction and prompt. A pending question remained unresolved until answered; only the intended task received its note. A lead note was captured in one round. The public message event contains the target and ID, not text. The ninth pending note was initially accepted without room in the prompt; it is now refused. Revised instructions exclude old notes.
+- Manually exercised plain terminal output for preset installation, listing, role creation, workflow inspection, settings, direct assignment, messages and backlog in an isolated project.
+
+Capture records dispatch intent, not successful delivery. Messages cannot inject text into an already running call or open a separate conversation. No live model or Linux run was performed.

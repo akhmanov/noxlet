@@ -7,7 +7,7 @@ Run `just check` for a final candidate. It checks formatting, Clippy, tests and 
 | Changed boundary | Verify with |
 | --- | --- |
 | Rule or transition | Table-driven Rust tests with explicit inputs, including refusal and limits. |
-| SQLite, claims, migrations | Real temporary database with independent connections; reopen after rollback, race, interrupted write or upgrade. |
+| SQLite, claims, schema refusal | Real temporary database with independent connections; reopen after rollback, race or interrupted write. Compare incompatible state before and after refusal. |
 | CLI contract | Spawn the compiled binary in an isolated project with a fresh `NOXLET_HOME`. Assert stdout, stderr, exit, persisted effects and machine parsing. |
 | Subscription | Commit during reconnect; replay after the last processed sequence. Include identical timestamps, filtered gaps and an offline writer. |
 | Supervisor / adapter | Use a controllable local executable that can ask, fail, throttle, hang or exit after provisional success. Exercise process ownership and restart, not just parsing. |

@@ -1,14 +1,15 @@
 mod cli;
 mod decisions;
-mod engineering;
 mod events;
 mod execution;
+mod goals;
 mod jobs;
 mod lead;
-mod missions;
+mod operator;
 mod project;
 mod store;
 mod supervisor;
+mod team;
 mod worker;
 mod workflow;
 

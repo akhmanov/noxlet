@@ -35,6 +35,59 @@ fn error(home: &Path, cwd: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn obsolete_contracts_are_rejected_without_resetting_data() {
+    let temp = sandbox();
+    let p = temp.path();
+    for args in [
+        &["init", "--legacy"][..],
+        &["init", "--preset", "research"],
+        &["findings", "t1"],
+        &["missions"],
+        &["initiatives"],
+        &["roles", "add", "writer", "text"],
+        &["backlog", "add", "task"],
+    ] {
+        assert_eq!(run(p, p, args).status.code(), Some(2), "{args:?}");
+    }
+    let project = json(p, p, &["init", "--json"]);
+    let db = p
+        .join("state/projects")
+        .join(project["project_id"].as_str().unwrap())
+        .join("state.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for version in [0, 2, 12] {
+        conn.pragma_update(None, "user_version", version).unwrap();
+        let before = fs::read(&db).unwrap();
+        for cmd in ["init", "status", "stop"] {
+            assert_eq!(
+                error(p, p, &[cmd, "--json"])["error"]["code"],
+                "unsupported_schema"
+            );
+        }
+        assert_eq!(fs::read(&db).unwrap(), before);
+    }
+}
+
+#[test]
+fn new_project_defaults_to_one_yaml_team() {
+    let temp = sandbox();
+    let root = temp.path();
+    json(root, root, &["init", "--json"]);
+    assert!(root.join("noxlet.yaml").is_file());
+    assert!(!root.join("noxlet.toml").exists());
+    assert_eq!(
+        json(root, root, &["agents", "--json"])["leader"]["role"],
+        "coordinator"
+    );
+    fs::write(root.join("noxlet.yaml"), "roles: {}\n").unwrap();
+    json(root, root, &["init", "--json"]);
+    assert_eq!(
+        json(root, root, &["agents", "--json"])["leader"]["role"],
+        "coordinator"
+    );
+}
+
+#[test]
 fn reinit_preserves_config_and_identity() {
     let temp = sandbox();
     let root = temp.path().join("project");
@@ -43,11 +96,10 @@ fn reinit_preserves_config_and_identity() {
     let id = project["project_id"].as_str().unwrap();
     let state = temp.path().join("state/projects").join(id);
     assert!(state.join("state.db").is_file());
-    assert!(state.join("logs").is_dir());
-    assert!(root.join(".noxlet").is_dir());
-    let config = root.join("noxlet.toml");
+    assert!(!root.join(".noxlet").exists());
+    let config = root.join("noxlet.yaml");
     assert!(config.is_file());
-    let edits = "# operator configuration\nname = 'Example'\n";
+    let edits = "# operator configuration\nautonomy: manual\n";
     fs::write(&config, edits).unwrap();
     let again = json(temp.path(), &root, &["init", "--json"]);
     assert_eq!(again["project_id"], id);
@@ -68,7 +120,7 @@ fn status_discovers_nearest_project_and_never_initializes() {
     let status = json(home, &child, &["status", "--json"]);
     assert_eq!(status["project_id"], outer["project_id"]);
     assert_eq!(status["supervisor"], "stopped");
-    fs::copy(home.join("noxlet.toml"), inner.join("noxlet.toml")).unwrap();
+    fs::copy(home.join("noxlet.yaml"), inner.join("noxlet.yaml")).unwrap();
     error(home, &child, &["status", "--json"]);
     assert!(!inner.join(".noxlet").exists());
     let nested = json(home, &inner, &["init", "--json"]);
@@ -84,12 +136,15 @@ fn status_discovers_nearest_project_and_never_initializes() {
 fn invalid_configuration_is_preserved_and_does_not_create_state() {
     let temp = sandbox();
     let home = temp.path();
-    let config = home.join("noxlet.toml");
-    fs::write(&config, "[broken").unwrap();
-    let failure = error(home, home, &["init", "--json"]);
-    assert_eq!(failure["error"]["code"], "invalid_config");
-    assert_eq!(fs::read_to_string(config).unwrap(), "[broken");
-    assert!(!home.join("state").exists());
+    for marker in ["noxlet.toml", "noxlet.yaml"] {
+        let config = home.join(marker);
+        fs::write(&config, "[broken").unwrap();
+        let failure = error(home, home, &["init", "--json"]);
+        assert_eq!(failure["error"]["code"], "invalid_config");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "[broken");
+        fs::remove_file(config).unwrap();
+        assert!(!home.join("state").exists());
+    }
 }
 
 #[test]
@@ -121,12 +176,12 @@ fn offline_backlog_survives_reinit_and_reports_stopped_state() {
     fs::create_dir(&child).unwrap();
     let project = json(home, home, &["init", "--json"]);
     let title = "Check 'quoted' input — тест";
-    let task = json(home, &child, &["backlog", "add", title, "--json"]);
+    let task = json(home, &child, &["task", title, "--json"]);
     assert_eq!(task["title"], title);
     assert_eq!(task["state"], "queued");
     assert!(task["id"].is_string());
     json(home, home, &["init", "--json"]);
-    let second = json(home, home, &["--json", "backlog", "add", "Second"]);
+    let second = json(home, home, &["--json", "task", "Second"]);
     assert_ne!(task["id"], second["id"]);
     let backlog = json(home, home, &["backlog", "--json"]);
     assert_eq!(backlog["tasks"], serde_json::json!([task, second]));
@@ -156,12 +211,12 @@ fn task_and_event_commit_or_roll_back_together() {
         .join("state/projects")
         .join(project["project_id"].as_str().unwrap())
         .join("state.db");
-    let task = json(home, home, &["backlog", "add", "first", "--json"]);
+    let task = json(home, home, &["task", "first", "--json"]);
     let conn = rusqlite::Connection::open(db).unwrap();
     let id: String = conn.query_row("SELECT json_extract(data, '$.task_id') FROM events WHERE sequence = 1 AND type = 'task.queued'", [], |row| row.get(0)).unwrap();
     assert_eq!(task["id"], id);
     conn.execute_batch("CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'rejected'); END;").unwrap();
-    error(home, home, &["backlog", "add", "second", "--json"]);
+    error(home, home, &["task", "second", "--json"]);
     let backlog = json(home, home, &["backlog", "--json"]);
     assert_eq!(backlog["tasks"], serde_json::json!([task]));
 }
@@ -172,7 +227,7 @@ fn invalid_title_does_not_queue_work() {
     let home = temp.path();
     json(home, home, &["init", "--json"]);
     for bad in ["   ", "\u{1b}[2J", "line\nbreak"] {
-        let failure = error(home, home, &["backlog", "add", bad, "--json"]);
+        let failure = error(home, home, &["task", bad, "--json"]);
         assert_eq!(failure["error"]["code"], "invalid_title");
     }
     let status = json(home, home, &["status", "--json"]);
@@ -183,7 +238,7 @@ fn invalid_title_does_not_queue_work() {
 fn json_usage_errors_are_structured_and_help_stays_informational() {
     let temp = sandbox();
     let home = temp.path();
-    let bad = run(home, home, &["backlog", "add", "--json"]);
+    let bad = run(home, home, &["task", "--json"]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(bad.stdout.is_empty());
     let diagnostic: Value = serde_json::from_slice(&bad.stderr).unwrap();

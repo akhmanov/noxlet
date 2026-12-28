@@ -15,7 +15,9 @@ python3 -B -c 'from slotcheck import first_free; print(first_free(540, 600, 30, 
 
 The example returns `547` (09:07). The tests include 7,776 comparisons against a minute-by-minute search over a small window.
 
-## Live operator trial · 2026-12-27
+## Historical operator trial · 2026-12-27
+
+This describes an earlier binary. For current team configuration, see [the YAML example](../team/noxlet.yaml).
 
 The operator supplied the project brief, tests and a one-search mission using the `checked` workflow. Noxlet used OpenCode 2.5.1 with `niner/cx/gpt-6-luna`, lead mode and the no-tools profile. The mission asked about time granularity. An offline comment left the decision pending; the explicit answer selected any integer minute. After restart the analyst supplied a sorting and scanning algorithm. Review accepted it but noted unclear input validation.
 

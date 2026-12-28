@@ -13,6 +13,12 @@ export PATH="$CARGO_HOME/bin:$PATH"
 
 Skip these exports when using your system Rust. Additional worktrees can inherit these environment variables from the original checkout. Never commit toolchains, credentials, worker logs or runtime databases.
 
+## Compatibility policy
+
+Maintain one current contract. Breaking changes are acceptable by default. When replacing a CLI command, configuration format, protocol or storage schema, remove the superseded path and update callers, tests, examples and documentation together. Keep a compatibility layer only for an explicit requirement, with a stated scope and removal condition.
+
+Document any required upgrade or reset. If existing data cannot be read safely, report the incompatibility rather than silently deleting or overwriting it.
+
 ## Change workflow
 
 1. `openspec list --json` shows current work. Start a new independent outcome with `/opsx-propose` in OpenCode or `openspec new change <name>` followed by `openspec instructions <artifact> --change <name>`. Use `openspec status --change <name>` for readiness. Artifact readiness is not implementation completion.

@@ -1,13 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::json;
 
-use crate::{
-    Error, decisions,
-    events::append,
-    lead::{self, Role},
-    worker::Outcome,
-    workflow::{Transition, Workflow},
-};
+use crate::{Error, decisions, events::append, lead, worker::Outcome, workflow::Workflow};
 
 pub enum Work {
     Lead(lead::Round),
@@ -15,18 +9,20 @@ pub enum Work {
 }
 
 pub struct Claim {
-    pub review_input: Option<serde_json::Value>,
+    pub notes: Vec<String>,
+    pub goal_id: Option<i64>,
+    pub acceptance: Option<String>,
+    pub retry_base: i64,
     pub goal: Option<serde_json::Value>,
-    pub restricted: bool,
-    pub workflow: Option<Workflow>,
-    pub role: Role,
+    pub workflow: Workflow,
+    pub role: String,
     pub task: i64,
     pub generation: i64,
     pub title: String,
     pub answers: Vec<serde_json::Value>,
 }
 
-// Reconcile only under the project lock. A lost child may still use the checkout.
+// Reconcile only under the project lock. A lost child might still be running.
 pub fn recover(tx: &Transaction<'_>) -> Result<(), Error> {
     let mut stmt = tx.prepare("SELECT id,generation FROM tasks WHERE state='running'")?;
     let lost = stmt
@@ -50,13 +46,17 @@ pub fn recover(tx: &Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<Work>, Error> {
+pub fn claim(
+    db: &mut Connection,
+    route: &str,
+    team: &crate::team::Team,
+) -> Result<Option<Work>, Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Admission and pause/stop serialize on this same write transaction.
     crate::execution::restore(&tx, false)?;
     let eligible: bool = tx.query_row(
         "SELECT state='running' AND blocked_route IS NULL
-         AND NOT EXISTS(SELECT 1 FROM tasks WHERE state IN ('needs_reconciliation','running'))
+         AND NOT EXISTS(SELECT 1 FROM tasks WHERE state='needs_reconciliation' OR (state='running' AND goal IS NULL))
          AND NOT EXISTS(SELECT 1 FROM lead_rounds WHERE state IN ('needs_reconciliation','running','launching'))
          FROM supervisor",
         [],
@@ -69,10 +69,9 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
     // Refresh changed questions before exposing the ready window to the lead.
     let stale: Option<i64> = tx
         .query_row(
-            "SELECT t.id FROM tasks t JOIN decisions d ON d.id=(
+            "SELECT t.id FROM eligible_tasks t JOIN decisions d ON d.id=(
         SELECT max(id) FROM decisions WHERE task=t.id AND NOT superseded)
          WHERE t.state IN ('waiting','queued') AND t.title<>d.instruction
-           AND (json_extract(t.workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor))
          ORDER BY t.id LIMIT 1",
             [],
             |r| r.get(0),
@@ -80,15 +79,16 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         .optional()?;
     let continuation: Option<i64> = tx
         .query_row(
-            "SELECT id FROM tasks WHERE state='queued'
-        AND json_extract(workflow,'$.started')=1
-        AND (json_extract(workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor)) ORDER BY id LIMIT 1",
+            "SELECT id FROM eligible_tasks WHERE state='queued'
+             AND workflow IS NOT NULL ORDER BY coalesce((SELECT priority FROM goals WHERE id=eligible_tasks.goal),0) DESC,id LIMIT 1",
             [],
             |r| r.get(0),
         )
         .optional()?;
-    let (selected, role) = if enabled && stale.is_none() && continuation.is_none() {
-        match lead::next(&tx, route)? {
+    let (selected, role) = if let Some(task) = stale.or(continuation) {
+        (task, None)
+    } else {
+        match lead::next(&tx, route, team)? {
             lead::Action::Wait => {
                 tx.commit()?;
                 return Ok(None);
@@ -97,18 +97,15 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
                 tx.commit()?;
                 return Ok(Some(Work::Lead(round)));
             }
-            lead::Action::Dispatch(task, role) => (Some(task), role),
+            lead::Action::Dispatch(task, role) => (task, Some(role)),
         }
-    } else {
-        (stale.or(continuation), Role::Analyst)
     };
     let candidate = tx
         .query_row(
-            "SELECT t.id,t.title,t.generation,d.revision,d.id,t.workflow,t.mission IS NOT NULL
-         FROM tasks t LEFT JOIN decisions d ON d.id=(
+            "SELECT t.id,t.title,t.generation,d.revision,d.id,t.workflow,t.goal,t.acceptance,t.retry_base
+         FROM eligible_tasks t LEFT JOIN decisions d ON d.id=(
             SELECT max(id) FROM decisions WHERE task=t.id AND NOT superseded)
-         WHERE (?1 IS NULL OR t.id=?1)
-            AND (json_extract(t.workflow,'$.checks') IS NULL OR (SELECT profile='engineering' FROM supervisor))
+         WHERE t.id=?1
             AND ((t.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL))
             OR (t.state='waiting' AND d.instruction<>t.title))
          ORDER BY t.id LIMIT 1",
@@ -121,22 +118,33 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<i64>>(4)?,
                     r.get::<_, Option<Workflow>>(5)?,
-                    r.get::<_,bool>(6)?,
+                    r.get::<_,Option<i64>>(6)?,
+                    r.get::<_,Option<String>>(7)?,
+                    r.get::<_,i64>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((task, title, previous, approved, decision, mut workflow, mission)) = candidate else {
+    let Some((
+        task,
+        title,
+        previous,
+        approved,
+        decision,
+        mut workflow,
+        goal_id,
+        acceptance,
+        retry_base,
+    )) = candidate
+    else {
         tx.commit()?;
         return Ok(None);
     };
+
     let revision = decisions::revision(&title);
-    let role = if let Some(flow) = &mut workflow {
+    if let Some(flow) = &mut workflow {
         flow.refresh(&revision);
-        flow.step
-    } else {
-        role
-    };
+    }
     if approved.is_some_and(|scope| scope != revision) {
         if let Some(id) = decision
             && tx.execute(
@@ -167,35 +175,49 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
         return Ok(None);
     }
     let generation = previous + 1;
-    if role == Role::Developer && workflow.as_ref().is_none_or(|f| f.checks.is_none()) {
-        return Err(Error::new(
-            "execution_denied",
-            "Developer requires an engineering workflow",
-        ));
-    }
-    if let Some(flow) = &mut workflow {
-        flow.started = true;
-    }
-    let answers = answers(&tx, task, &revision)?;
-    let restricted:bool=tx.query_row(
-        "UPDATE tasks SET state='running',generation=?2,workflow=?3,
-            restricted=restricted OR mission IS NOT NULL OR (SELECT profile='no-tools' FROM supervisor)
-         WHERE id=?1 RETURNING restricted",
-        params![task, generation, workflow],|r|r.get(0),
+
+    let mut workflow = match workflow {
+        Some(flow) => flow,
+        None => {
+            let id = role.ok_or_else(|| Error::new("unknown_agent", "Missing assignment"))?;
+            Workflow::assigned("team", &title, vec![team.step(&id)?])
+        }
+    };
+    let role = workflow.step.clone();
+    let agent = &workflow.current().agent;
+    tx.execute("INSERT OR IGNORE INTO role_limits(role,slots,model) SELECT ?1,1,coalesce((SELECT model FROM role_limits WHERE role=?2),?3,route) FROM supervisor",params![role,agent.role,agent.model])?;
+    let model: String = tx.query_row(
+        "SELECT model FROM role_limits WHERE role=?1",
+        [&role],
+        |r| r.get(0),
     )?;
-    let goal = if mission {
-        Some(tx.query_row(
-            "SELECT goals.title,goals.criteria FROM goals JOIN missions ON missions.goal=goals.id
-            JOIN tasks ON tasks.mission=missions.id WHERE tasks.id=?1",
-            [task],
-            |r| Ok(json!({"title":r.get::<_,String>(0)?,"criteria":r.get::<_,String>(1)?})),
-        )?)
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cooldowns WHERE route=?1)",
+        [&model],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute("UPDATE supervisor SET blocked_route=?1", [model])?;
+        tx.commit()?;
+        return Ok(None);
+    }
+    workflow.started = true;
+    let notes = crate::operator::task_notes(&tx, task, &revision, generation)?;
+    let answers = answers(&tx, task, &revision)?;
+
+    tx.execute(
+        "UPDATE tasks SET state='running',generation=?2,workflow=?3 WHERE id=?1",
+        params![task, generation, workflow],
+    )?;
+    let goal = if let Some(id) = goal_id {
+        let inputs=tx.prepare("SELECT p.id,p.title,p.evidence FROM dependencies d JOIN tasks p ON p.id=d.prerequisite WHERE d.task=?1 ORDER BY p.id")?
+            .query_map([task],|r|Ok(json!({"id":format!("t{}",r.get::<_,i64>(0)?),"title":r.get::<_,String>(1)?,"result":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Some(tx.query_row("SELECT title,criteria FROM goals WHERE id=?1",[id],|r|Ok(json!({"id":format!("g{id}"),"title":r.get::<_,String>(0)?,"criteria":r.get::<_,String>(1)?,"prerequisites":inputs})))?)
     } else {
         None
     };
     tx.execute(
         "INSERT INTO runs(task,generation,revision,route,state,role) VALUES (?1,?2,?3,?4,'launching',?5)",
-        params![task, generation, revision, route,role.name()],
+        params![task, generation, revision, model,role],
     )?;
     append(
         &tx,
@@ -204,9 +226,11 @@ pub fn claim(db: &mut Connection, route: &str, enabled: bool) -> Result<Option<W
     )?;
     tx.commit()?;
     Ok(Some(Work::Task(Box::new(Claim {
-        review_input: None,
+        notes,
+        goal_id,
+        acceptance,
+        retry_base,
         goal,
-        restricted,
         workflow,
         role,
         task,
@@ -275,14 +299,15 @@ pub fn finish(
     work: &Work,
     outcome: Outcome,
     session: Option<&str>,
+    scope: Option<&str>,
 ) -> Result<(), Error> {
     let claim = match work {
-        Work::Lead(round) => return lead::finish(db, round, outcome, session),
+        Work::Lead(round) => return lead::finish(db, round, outcome, session, scope),
         Work::Task(claim) => claim,
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (task, generation) = (claim.task, claim.generation);
-    let current: Option<(String, Option<Workflow>)> = tx
+    let current: Option<(String, Workflow)> = tx
         .query_row(
             "SELECT title,workflow FROM tasks WHERE id=?1 AND generation=?2 AND state='running'",
             [task, generation],
@@ -299,15 +324,15 @@ pub fn finish(
         ));
     }
     let changed = title != claim.title;
-    if changed && let Some(flow) = &mut workflow {
-        flow.refresh(&decisions::revision(&title));
+    if changed {
+        workflow.refresh(&decisions::revision(&title));
     }
-    let required = if workflow.is_some() { 2 } else { 1 };
-    let (state, evidence, error) = match (&outcome, &mut workflow) {
-        (Outcome::Ambiguous, _) => ("needs_reconciliation", None, Some("unconfirmed_exit")),
-        (Outcome::Interrupted, _) => ("interrupted", None, Some("stopped")),
-        (Outcome::Exhausted(delay), _) => {
-            crate::execution::block(&tx, *delay)?;
+    let attempts = generation - claim.retry_base;
+    let (state, evidence, error) = match &outcome {
+        Outcome::Ambiguous => ("needs_reconciliation", None, Some("unconfirmed_exit")),
+        Outcome::Interrupted => ("interrupted", None, Some("stopped")),
+        Outcome::Exhausted(delay) => {
+            crate::execution::block(&tx, *delay, &claim.role)?;
             append(
                 &tx,
                 "provider.exhausted",
@@ -315,36 +340,38 @@ pub fn finish(
             )?;
             ("failed", None, Some("provider_exhausted"))
         }
-        _ if changed
-            && generation + required > claim.workflow.as_ref().map_or(4, Workflow::attempts) =>
-        {
-            ("failed", None, Some("attempt_limit"))
-        }
+
+        _ if changed && attempts >= 3 => ("failed", None, Some("attempt_limit")),
         _ if changed => ("waiting", None, None),
-        (Outcome::Failed(reason), _) => ("failed", None, Some(*reason)),
-        (_, Some(flow)) => match flow.advance(&tx, claim, &outcome, session)? {
-            Transition::Queued => ("queued", None, None),
-            Transition::Waiting => ("waiting", None, None),
-            Transition::Done(value) => ("done", Some(value), None),
-            Transition::Failed(code) => ("failed", None, Some(code)),
-        },
-        (Outcome::Completed(value), None) => ("done", Some(value.clone()), None),
-        (Outcome::Question { .. }, None) if generation >= 4 => {
+        Outcome::Failed(reason) => ("failed", None, Some(*reason)),
+        Outcome::Question { .. } if attempts - workflow.outputs.len() as i64 >= 4 => {
             ("failed", None, Some("attempt_limit"))
         }
-        (Outcome::Question { .. }, None) => ("waiting", None, None),
+        Outcome::Question { .. } => ("waiting", None, None),
+        Outcome::Completed(value) => {
+            if workflow.advance(value) {
+                ("done", Some(value.clone()), None)
+            } else {
+                append(
+                    &tx,
+                    "workflow.step_requested",
+                    json!({"task_id":format!("t{task}"),"role":workflow.step,"generation":generation}),
+                )?;
+                ("queued", None, None)
+            }
+        }
         _ => ("failed", None, Some("invalid_payload")),
     };
     if tx.execute(
         "UPDATE runs SET state=?3,session=?4 WHERE task=?1 AND generation=?2
-         AND state IN ('running','launching','checking') AND revision=?5 AND role=?6",
+         AND state IN ('running','launching') AND revision=?5 AND role=?6",
         params![
             task,
             generation,
             state,
             session,
             decisions::revision(&claim.title),
-            claim.role.name()
+            claim.role
         ],
     )? != 1
     {
@@ -359,12 +386,39 @@ pub fn finish(
         &format!("task.{state}"),
         json!({"task_id":format!("t{task}"),"generation":generation,"error":error}),
     )?;
-    if state == "done" && claim.workflow.as_ref().is_some_and(|f| f.checks.is_some()) {
-        crate::engineering::receipt(&tx, task)?;
+
+    if let Some(id) = claim.goal_id {
+        if state == "done" {
+            tx.execute(
+                "UPDATE goals SET state=CASE
+                    WHEN NOT EXISTS(SELECT 1 FROM tasks t WHERE t.goal=goals.id AND t.cycle=goals.cycle AND t.state<>'done') THEN 'assessing'
+                    WHEN mode='manual' THEN 'task_pending' ELSE state END
+                 WHERE id=?1 AND state='active'",[id]
+            )?;
+            append(
+                &tx,
+                "goal.advanced",
+                json!({"goal_id":format!("g{id}"),"task_id":format!("t{task}")}),
+            )?;
+        } else if matches!(state, "failed" | "interrupted" | "needs_reconciliation")
+            && tx.execute(
+                "UPDATE goals SET state='blocked',assessment=?2 WHERE id=?1 AND state='active'",
+                params![id, error],
+            )? == 1
+        {
+            append(
+                &tx,
+                "goal.blocked",
+                json!({"goal_id":format!("g{id}"),"task_id":format!("t{task}"),"error":error}),
+            )?;
+        }
     }
-    if state == "done" && claim.goal.is_some() {
-        tx.execute("UPDATE missions SET ready=1 WHERE enabled AND remaining>0 AND id=(SELECT mission FROM tasks WHERE id=?1)",[task])?;
-    }
+    crate::team::save_session(
+        &tx,
+        scope,
+        session,
+        !changed && matches!(state, "queued" | "waiting" | "done"),
+    )?;
     if state == "waiting" {
         if changed {
             decisions::request(
