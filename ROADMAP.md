@@ -6,7 +6,7 @@
 
 ## Now: use Noxlet for the next five assignments
 
-**Progress: 2 of 5 accepted.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) corrected the shutdown sequence and verified an actual answer. Next, resume a waiting assignment the following day and recover its decision history.
+**Progress: 2 of 5 accepted.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) corrected the shutdown sequence and verified an actual answer. The [overnight trial](openspec/changes/resume-work-next-day/evidence.md) is stopped with a question pending. Acceptance requires a next-day result.
 
 | Assignment | How to judge the result |
 | --- | --- |
