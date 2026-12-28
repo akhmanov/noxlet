@@ -8,11 +8,10 @@ Check `noxlet --help` for `guide` before using it on older builds: unknown words
 
 `noxlet guide` prints the embedded [operator guide](operator-guide.md) as Markdown. `noxlet guide --json` returns the same text in `guide`. Both work without project configuration, Node.js or provider access and create no state.
 
-For repeat use, install the optional [operator skill](../skills/noxlet/SKILL.md) from the **target project's root**. Use the absolute or relative path to the checkout's `skills/` directory, not the whole development tree. With a sibling checkout named `noxlet`:
+For repeat use, install the optional [operator skill](../skills/noxlet/SKILL.md) from the **target project's root**. Select `--skill noxlet` to exclude development skills. For a local checkout, replace `akhmanov/noxlet` with the path to its `skills/` directory.
 
 ```sh
-npx skills add ../noxlet/skills --list
-npx skills add ../noxlet/skills --skill noxlet -a opencode -p
+npx skills add akhmanov/noxlet --skill noxlet -a opencode -p
 ```
 
 `-p` selects project scope. Replace `opencode` with the target host (e.g. `claude-code`), or omit `-a opencode` to let [Skills CLI](https://github.com/vercel-labs/skills) select hosts. It manages installation and its lockfile. With OpenCode the project skill is `.agents/skills/noxlet/SKILL.md`. If the host does not discover it, point the agent directly to `noxlet guide`. For a host that reads `AGENTS.md`, you can add this policy yourself:

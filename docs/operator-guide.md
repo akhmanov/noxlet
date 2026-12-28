@@ -1,6 +1,6 @@
 # Noxlet operator guide
 
-Use this executable from the intended project root. Substitute its actual path for `noxlet` throughout. Run `noxlet <command> --help` for syntax. This guide works offline, before configuration. No skill is required. For repeat use, a host can load the optional `noxlet` operator skill distributed in the repository's `skills/` directory via `npx skills add /path/to/noxlet/skills --skill noxlet -p`.
+Use this executable from the intended project root. Substitute its actual path for `noxlet` throughout. Run `noxlet <command> --help` for syntax. This guide works offline, before configuration. No skill is required. For repeat use, a host can load the optional `noxlet` operator skill from GitHub via `npx skills add akhmanov/noxlet --skill noxlet -p`.
 
 You are **outside** the team. Establish the requested outcome, permitted actions, spending limits and decisions reserved for the human. An operator command has the same authority whether a human or agent issues it. The CLI does not authenticate a separate human approver. Leave reserved questions pending until the human answers. A worker with `NOXLET_CALLER` must use its member protocol, never remove that context to gain authority.
 

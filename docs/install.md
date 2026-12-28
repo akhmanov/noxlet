@@ -1,6 +1,6 @@
 # Install a Noxlet binary locally
 
-These instructions are for a local development candidate, not a published release. Use the archive for your system and CPU:
+These are development candidates, not a stable release. Sign in to GitHub and open [Check and build](https://github.com/akhmanov/noxlet/actions/workflows/build.yml?query=branch%3Amain). Choose a successful **push** run on `main` and verify the commit you want. In **Artifacts**, download `noxlet-<target>` for your system and CPU. Unzip the download to get the `.tar.gz` archive and matching `.sha256` file. For a local build, use the same pair from `target/dist/`.
 
 | System | Target in the filename |
 | --- | --- |
@@ -8,7 +8,7 @@ These instructions are for a local development candidate, not a published releas
 | Linux ARM64 | `aarch64-alpine-linux-musl` |
 | Linux x86-64 | `x86_64-alpine-linux-musl` |
 
-Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. A checksum detects accidental changes; it is not a signature. The macOS development build is not notarized.
+Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. A checksum detects accidental changes; it is not a signature. The macOS development build is not notarized. Actions artifacts expire; [install from source](https://github.com/akhmanov/noxlet#install-from-source) if the download is unavailable.
 
 ## Verify and install
 

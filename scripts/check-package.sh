@@ -35,10 +35,15 @@ mkdir -p "$bin" project
 install -m 755 "$dir/noxlet" "$bin/noxlet"
 export PATH="$bin:$PATH"
 cd project
+noxlet guide --json > ../guide
+python3 -c 'import json; assert json.load(open("../guide"))["guide"].startswith("# ")'
+test ! -e "$NOXLET_HOME"
 noxlet init
 noxlet task 'Draft a welcome message.'
-noxlet task list > ../queue
-grep 't1 .*queued .*author' ../queue
+noxlet task list --json > ../queue
+python3 -c 'import json
+task, = json.load(open("../queue"))["tasks"]
+assert (task["id"], task["state"], task["member"]) == ("t1", "queued", "author")'
 cd ..
 cp -p "$bin/noxlet" saved
 printf 'damaged' >> "$name"
@@ -50,9 +55,10 @@ cmp saved "$bin/noxlet"
 for source in "$dir/noxlet" saved; do
     install -m 755 "$source" "$bin/noxlet.new"
     mv -f "$bin/noxlet.new" "$bin/noxlet"
-    (cd project && noxlet task list > ../current && noxlet status > ../status)
+    (cd project && noxlet task list --json > ../current && noxlet status --json > ../status)
     cmp queue current
-    grep -q '^Supervisor: stopped$' status
-    grep -q '^Workers: 0$' status
+    python3 -c 'import json
+status = json.load(open("status"))
+assert status["supervisor"] == "stopped" and not status["workers"] and status["tasks"]["queued"] == 1'
 done
 echo "Verified $name"

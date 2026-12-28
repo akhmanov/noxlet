@@ -29,6 +29,12 @@ Document any required upgrade or reset. If existing data cannot be read safely, 
 4. `just check` runs `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked --all-targets` and strict OpenSpec validation. Review against [REVIEW.md](REVIEW.md). Record candidate evidence, not secrets or raw transcripts.
 5. Hand off a reviewable diff. After acceptance, archive via `/opsx-archive` and revalidate the resulting specs. The change directory is for active intent; `openspec/specs/` contains accepted contracts after archiving.
 
+## GitHub builds
+
+[Check and build](.github/workflows/build.yml) checks pull requests to `main`, pushes to `main`, `v*` tags and manual runs. Formatting, Clippy and strict OpenSpec validation gate native tests and archive smoke checks. Linux jobs build inside Alpine and run the packaged musl binary on the Ubuntu host. No provider credentials are needed.
+
+Non-PR runs upload one artifact per platform. Select **Actions → Check and build → Run workflow** to rehearse a candidate without tagging. For a tag build the tag must equal `v` plus the Cargo package version. Check the commit and all three jobs before using any download. The workflow has read-only repository access and does not create GitHub Releases.
+
 ## Local distribution
 
 `Cargo.toml` is the version authority. Follow Semantic Versioning: `0.1.0-dev` is a development build, `0.1.0-rc.1` would be the first candidate for review, and `0.1.0` requires explicit release acceptance. Before 1.0, use a minor bump for incompatible changes and a patch bump for compatible fixes. Document schema and CLI changes separately. Update `Cargo.lock` with the package version and verify `noxlet --version`. The crate is not configured for registry publication.
@@ -38,7 +44,7 @@ Prepare local archives from a reviewed checkout with `just package` or `python3 
 - Apple Silicon: use the stable `aarch64-apple-darwin` Rust toolchain with the standard library copyright files under its sysroot. The development executable has only the linker's ad hoc signature.
 - Linux: use Alpine 3.24 on ARM64 or x86-64 with `apk add cargo gcc musl-dev python3 rust-doc`. The recipe uses the Alpine Rust host triple and static musl linkage. `docs/musl-COPYRIGHT` is the unmodified `COPYRIGHT` from [musl 1.2.6](https://musl.libc.org/releases/musl-1.2.6.tar.gz). Recheck the notice when changing the toolchain or libc.
 
-Run `sh scripts/check-package.sh target/dist/<archive>.tar.gz` on the matching platform in a clean shell. It verifies the checksum and file list, installs to a disposable home, checks corrupt-copy rejection, replaces and restores the executable, and compares an offline queue before and after. This is a same-version rehearsal. For a real upgrade also test an earlier release and its documented state compatibility. See [operator instructions](docs/install.md).
+Run `sh scripts/check-package.sh target/dist/<archive>.tar.gz` on the matching platform with Python 3 available. It verifies the checksum and file list, installs to a disposable home, checks the embedded guide and corrupt-copy rejection, replaces and restores the executable, and compares an offline queue before and after. This is a same-version rehearsal. For a real upgrade also test an earlier release and its documented state compatibility. See [operator instructions](docs/install.md).
 
 Local packaging is separate from publication. Before releasing, review notices, archive checksums, supported targets, signing and provenance, and obtain operator acceptance of the exact artifacts. A release tag would be `v` followed by the accepted version. No recipe here creates tags, uploads files or changes global settings.
 

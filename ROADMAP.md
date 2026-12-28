@@ -46,6 +46,6 @@ The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md)
 
 ## Before public release
 
-Noxlet uses [MIT](LICENSE). The first distribution format is a [local binary archive](docs/install.md) with an adjacent SHA-256 file, plus the source build. [Packaging](CONTRIBUTING.md#local-distribution) is a rehearsal, not release acceptance.
+Noxlet uses [MIT](LICENSE). [GitHub](https://github.com/akhmanov/noxlet) hosts the source and [candidate builds](CONTRIBUTING.md#github-builds). The first distribution format is a [binary archive](docs/install.md) with an adjacent SHA-256 file, plus the source build. Packaging is a rehearsal, not release acceptance.
 
-After both checkpoints, select a public host, verify ownership, review signing and third-party notices, and verify upgrades against the supported prior state. Include one minimal team and one collaborative example. Run `just check`, document known limits and review the exact release candidate with the operator before publication.
+After both checkpoints, review signing and third-party notices, and verify upgrades against the supported prior state. Include one minimal team and one collaborative example. Run `just check`, document known limits and review the exact release candidate with the operator before publication.

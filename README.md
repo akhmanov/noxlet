@@ -1,22 +1,24 @@
 # Noxlet
 
+[![Check and build](https://github.com/akhmanov/noxlet/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/akhmanov/noxlet/actions/workflows/build.yml)
+
 Noxlet is a local, terminal-first orchestrator for AI workers. The goal: queue work, close the terminal, then come back to results and a short list of decisions only you can make.
 
 Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or choose a default recipient. Noxlet schedules work, preserves operator answers and passes results between members. The team chooses how to work and assess quality. The [acceptance tests](tests/control_loop.rs) use a deterministic local executable. No package is published.
 
-If you have a local development archive and its checksum, follow [Install a binary](docs/install.md). Otherwise build from source below. Both paths lead to the [offline queue](#try-the-offline-queue).
+**Development builds:** [Download a verified candidate](docs/install.md) from GitHub Actions for Apple Silicon, Linux x86-64 or Linux ARM64, or install from source below. No stable release has been published. Both paths lead to the [offline queue](#try-the-offline-queue).
 
 ## Install from source
 
-From a checkout on macOS or Linux, use current stable Rust with Cargo and a C compiler and headers for bundled SQLite. The first build downloads dependencies. Choose a local prefix; no administrator privileges, `just`, OpenSpec or provider account are needed for offline use.
+On macOS or Linux, install the current `main` branch directly from GitHub with stable Rust, Cargo and a C compiler with headers for bundled SQLite. The first build downloads dependencies. No administrator privileges, `just`, OpenSpec or provider account are needed for offline use.
 
 ```sh
-cargo install --locked --path . --root "$HOME/.local"
+cargo install --locked --git https://github.com/akhmanov/noxlet.git --root "$HOME/.local" noxlet
 export PATH="$HOME/.local/bin:$PATH"
 noxlet --version
 ```
 
-To try the checkout without installing, use `cargo build --locked` and `export PATH="$PWD/target/debug:$PATH"` instead. For development tools, a checkout-local toolchain and `just check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Already in a checkout? Use `cargo install --locked --path . --root "$HOME/.local"` or try `cargo build --locked` and `export PATH="$PWD/target/debug:$PATH"` without installing. For development tools, a checkout-local toolchain and `just check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Delegate operation to an AI agent
 
@@ -26,10 +28,10 @@ Give an external agent shell access to the binary in the intended project. Check
 
 Add your actual brief, budget and permissions. If the binary is not on `PATH`, provide its absolute path. The [operator guide](docs/operator-guide.md) is built into the executable. No source checkout is required.
 
-Optional: install the [operator skill](skills/noxlet/SKILL.md) with [Skills CLI](https://github.com/vercel-labs/skills). For example, from a project next to this checkout:
+Optional: from your target project, install just the [operator skill](skills/noxlet/SKILL.md) with [Skills CLI](https://github.com/vercel-labs/skills). For OpenCode:
 
 ```sh
-npx skills add ../noxlet/skills --skill noxlet -a opencode -p
+npx skills add akhmanov/noxlet --skill noxlet -a opencode -p
 ```
 
 See [host integration](docs/cli.md#external-operators) for other hosts and a short `AGENTS.md` example. The agent operates the CLI from outside the team; it does not need a member entry.
