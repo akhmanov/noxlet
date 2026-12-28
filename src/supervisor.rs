@@ -421,7 +421,7 @@ fn execute(
             Err(_) => return finish(&mut db, Outcome::Failed("channel_failed")),
         }
     };
-    let Ok(child) = route.spawn(
+    let Ok((child, prompt_bytes)) = route.spawn(
         project,
         &claim,
         &dir,
@@ -431,7 +431,13 @@ fn execute(
     ) else {
         return finish(&mut db, Outcome::Failed("launch_failed"));
     };
-    jobs::launched(&mut db, &claim, child.id().unwrap())?;
+    jobs::launched(
+        &mut db,
+        &claim,
+        child.id().unwrap(),
+        prompt_bytes,
+        resume.is_some(),
+    )?;
     let (stop, cancel) = oneshot::channel();
     let handle = runtime.spawn(worker::observe(child, cancel, route.claude, restricted));
     let mut drain = None;

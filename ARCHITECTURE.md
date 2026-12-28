@@ -28,6 +28,12 @@ Thread subscriptions wake members only on operator message events. Replies never
 
 Store session mappings with the accepted transition. Scope reuse by identity, effective model, instructions and policy, plus task, revision and retry for per-task members. Durable results, answers and guidance are available independently of session reuse.
 
+When a history item duplicates the active delivery or the correlated answer, retain its identity and position and reference `instruction` or `consultation.result` in the same prompt. Never discard an unrelated post because the text matches. This optimization does not depend on session reuse or alter persisted history.
+
+## Attempt accounting
+
+`worker.started` commits the prompt byte count and whether a session was requested with launch acknowledgement. `report` joins events and observations by job and generation in one read transaction. The job state is current; the run state describes that generation. Failure history survives retries. A missing observation after launch is unknown, not zero. A missing launch acknowledgement does not authorize replay.
+
 ## Member delegation
 
 `collaboration.rs` admits child requests from a tool-enabled member's attempt-local loopback channel or a valid terminal delegation payload. The supervisor supplies the sender and project. A fresh random capability lives in the worker environment and supervisor memory only. The CLI routes member calls before project discovery. The channel is closed at attempt completion and never grants operator operations. This is a protocol boundary within trusted same-user execution, not a sandbox.

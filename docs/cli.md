@@ -8,7 +8,7 @@ Run commands in one project root or a subdirectory. `init` operates on the curre
 | --- | --- |
 | `noxlet init` | Create or validate `noxlet.yaml` and initialize a blank database. |
 | `noxlet task <title>` / `noxlet task list` | Queue work / inspect tasks, dependencies, results and failure codes. |
-| `noxlet report --json` | Inspect task results and observed usage by member, adapter and model. Missing usage is unknown. |
+| `noxlet report` / `noxlet report --json` | Inspect task results, failed attempts, outstanding child work and usage by member, adapter and model. |
 | `noxlet start --foreground` / `noxlet start` | Supervise in foreground / return after background readiness. |
 | `noxlet pause` / `noxlet resume` / `noxlet stop` | Suspend admission / reopen admission / drain and stop. |
 | `noxlet status` / `noxlet worker list` | Show actual supervisor state, task counts, pending decisions and current workers. |
@@ -144,6 +144,19 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
 `--after t1,t2` accepts up to eight distinct earlier tasks. Only successful prerequisites release the assignment and supply results. `task --every-minutes 30 "Check updates"` queues the first task immediately and repeats the assignment on the same thread while supervision runs. A new cycle waits for success and the next due time. `task unschedule t1` cancels future cycles by original ID. Repetition cannot be combined with prerequisites or pre-approval.
 
 `log` returns a finite event snapshot. `log -f` follows new events. Filter with `--thread th1`, `--member editor` (including addressed messages) or `--task t1` (including task notes and decision discussions). No message body or decision rationale appears in the log.
+
+## Reading a report
+
+`report` lists exceptions before the results. For example, `Attention t1: t2 #1 editor failed (worker_exit)` means attempt 1 of `t2` failed under request `t1`. The parent may have completed or the child may since have succeeded. Check current states before deciding whether to retry. An exception is not an instruction to rerun work.
+
+`report --json` reads a single project snapshot:
+
+- `tasks` shows current assignments and results. `attention` lists historical failed, interrupted and uncertain attempts, current unfinished descendants and refusals before claim. A null `generation` denotes current job state rather than a specific attempt. A later successful retry does not remove a prior failure.
+- `attempts` identifies `root`, `job` (`tN` or `xN`), `generation`, `member`, `adapter`, `route`, state and error. The array is ordered by job and generation, not elapsed time. `blocked` and `waiting` can be normal handoffs. Generation zero approval placeholders are excluded. `launch_acknowledged: false` is not proof that a process never started; check for `needs_reconciliation`.
+- `prompt_bytes` measures the UTF-8 prompt passed to the executable. `resumed` means a native session ID was supplied. Both are null when unavailable, including for earlier schema 16 launch events. These fields do not measure provider context, tool traffic, cached tokens or billing.
+- `usage` groups acknowledged launches by member, adapter and route. Each metric (`elapsed_ms`, `input_tokens`, `output_tokens`, `cost`) is null if incomplete. `known` gives the subtotal of available values and `measured_runs` gives the number contributing to each subtotal. `6 known (1/2)` means one of two launches reported six, not that both together used six. A reported zero counts as a measurement. `runs` counts worker launches, not individual provider requests.
+
+To compare handoffs, select the same `root` in `attempts` and count acknowledged launches by member. Compare prompt sizes for equivalent work. For a self-contained assignment, `task --to <member>` avoids the coordinator's initial and return calls. Choose delegation when the additional judgment is useful.
 
 ## Preferences
 

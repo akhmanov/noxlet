@@ -243,27 +243,111 @@ fn blockers(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
         .query_map([id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
-pub fn usage(db: &Connection) -> Result<Vec<Value>, Error> {
+fn usage(db: &Connection) -> Result<Vec<Value>, Error> {
     let mut stmt = db.prepare(
-        "SELECT member,route,count(*),sum(elapsed_ms),
-        CASE WHEN count(input_tokens)=count(*) THEN sum(input_tokens) END,
-        CASE WHEN count(output_tokens)=count(*) THEN sum(output_tokens) END,
-        CASE WHEN count(cost)=count(*) THEN sum(cost) END,adapter
-        FROM observations GROUP BY member,route,adapter ORDER BY member,route,adapter",
+        "SELECT r.member,r.route,count(*),sum(o.elapsed_ms),sum(o.input_tokens),sum(o.output_tokens),sum(o.cost),
+                j.assignment->>'adapter' AS adapter_id,count(o.elapsed_ms),count(o.input_tokens),count(o.output_tokens),count(o.cost)
+         FROM runs r JOIN jobs j ON j.id=r.task
+         LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation
+         WHERE r.generation>0 AND r.pid IS NOT NULL
+         GROUP BY r.member,r.route,adapter_id ORDER BY r.member,r.route,adapter_id",
     )?;
     let rows = stmt.query_map([], |r| {
         let route = r.get::<_, String>(1)?;
         let (model, effort) = route
             .split_once('#')
             .map_or((route.as_str(), None), |(m, e)| (m, Some(e)));
-        Ok(json!({
+        let runs = r.get::<_, i64>(2)?;
+        let mut row = json!({
             "member":r.get::<_,String>(0)?,"adapter":r.get::<_,String>(7)?,"model":model,"effort":effort,
-            "runs":r.get::<_,i64>(2)?,"elapsed_ms":r.get::<_,i64>(3)?,
-            "input_tokens":r.get::<_,Option<i64>>(4)?,"output_tokens":r.get::<_,Option<i64>>(5)?,
-            "cost":r.get::<_,Option<f64>>(6)?
+            "runs":runs,
+        });
+        let metrics = ["elapsed_ms", "input_tokens", "output_tokens", "cost"];
+        for (i, key) in metrics.into_iter().enumerate() {
+            let measured = r.get::<_, i64>(8 + i)?;
+            let known = if key == "cost" {
+                json!(r.get::<_, Option<f64>>(3 + i)?)
+            } else {
+                json!(r.get::<_, Option<i64>>(3 + i)?)
+            };
+            row["measured_runs"][key] = json!(measured);
+            row["known"][key] = known.clone();
+            row[key] = if measured == runs { known } else { Value::Null };
+        }
+        Ok(row)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
+    // Schema 16 recorded failure codes on terminal events, not on runs. Never
+    // borrow a job's current error for an earlier generation.
+    let mut stmt = db.prepare(
+        "WITH details AS (
+           SELECT coalesce(data->>'task_id',data->>'delivery_id') AS job,
+                  data->>'generation' AS generation, max(data->>'error') AS error,
+                  max(data->>'prompt_bytes') AS bytes, max(data->>'resumed') AS resumed
+           FROM events WHERE type IN ('worker.started','task.failed','delivery.failed',
+               'task.interrupted','delivery.interrupted','task.needs_reconciliation','delivery.needs_reconciliation')
+           GROUP BY 1,2
+         )
+         SELECT (CASE WHEN root.delivery IS NULL THEN 't' ELSE 'x' END)||root.id,
+                (CASE WHEN j.delivery IS NULL THEN 't' ELSE 'x' END)||j.id AS job_id,
+                r.generation,r.member,r.state,r.route,j.assignment->>'adapter',r.pid IS NOT NULL,
+                d.error,d.bytes,d.resumed,o.elapsed_ms,o.input_tokens,o.output_tokens,o.cost
+         FROM runs r JOIN jobs j ON j.id=r.task JOIN jobs root ON root.id=coalesce(j.root,j.id)
+         LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation
+         LEFT JOIN details d ON d.job=job_id AND d.generation=r.generation
+         WHERE r.generation>0 ORDER BY r.task,r.generation")?;
+    let rows = stmt.query_map([], |r| {
+        let mut state: String = r.get(4)?;
+        if !live && matches!(state.as_str(), "running" | "launching") {
+            state = "needs_reconciliation".into();
+        }
+        Ok(json!({
+            "root":r.get::<_,String>(0)?,"job":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)?,
+            "member":r.get::<_,String>(3)?,"state":state,"route":r.get::<_,String>(5)?,
+            "adapter":r.get::<_,String>(6)?,"launch_acknowledged":r.get::<_,bool>(7)?,
+            "error":r.get::<_,Option<String>>(8)?,"prompt_bytes":r.get::<_,Option<i64>>(9)?,
+            "resumed":r.get::<_,Option<bool>>(10)?,"elapsed_ms":r.get::<_,Option<i64>>(11)?,
+            "input_tokens":r.get::<_,Option<i64>>(12)?,"output_tokens":r.get::<_,Option<i64>>(13)?,
+            "cost":r.get::<_,Option<f64>>(14)?
         }))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn attention(db: &Connection, attempts: &[Value], live: bool) -> Result<Vec<Value>, Error> {
+    let mut items = Vec::new();
+    for a in attempts {
+        if matches!(
+            a["state"].as_str(),
+            Some("failed" | "interrupted" | "needs_reconciliation")
+        ) {
+            items.push(json!({"root":a["root"],"job":a["job"],"member":a["member"],
+                "generation":a["generation"],"state":a["state"],"error":a["error"]}));
+        }
+    }
+    // A queued retry or a refusal before claim has no run of its own yet.
+    let mut stmt = db.prepare(
+        "SELECT (CASE WHEN root.delivery IS NULL THEN 't' ELSE 'x' END)||root.id,
+                (CASE WHEN j.delivery IS NULL THEN 't' ELSE 'x' END)||j.id,j.member,j.state,j.error
+         FROM jobs j JOIN jobs root ON root.id=coalesce(j.root,j.id)
+         LEFT JOIN runs r ON r.task=j.id AND r.generation=j.generation
+         WHERE (j.state='failed' AND (r.state IS NOT 'failed' OR j.retry_base=j.generation)) OR
+               (j.root IS NOT NULL AND (j.state IN ('queued','waiting','blocked') OR (?1 AND j.state='running')))
+         ORDER BY j.id",
+    )?;
+    let rows = stmt.query_map([live], |r| {
+        Ok(json!({
+            "root":r.get::<_,String>(0)?,"job":r.get::<_,String>(1)?,"member":r.get::<_,String>(2)?,
+            "state":r.get::<_,String>(3)?,"error":r.get::<_,Option<String>>(4)?,"generation":null
+        }))
+    })?;
+    for row in rows {
+        items.push(row?);
+    }
+    Ok(items)
 }
 
 pub fn report(project: &Project) -> Result<Value, Error> {
@@ -279,7 +363,11 @@ pub fn report(project: &Project) -> Result<Value, Error> {
             "member":t.member,"thread":t.thread,"error":t.error,"result":t.evidence,
         })
     }).collect::<Vec<_>>();
-    Ok(json!({"project_id":project.id,"tasks":tasks,"usage":usage(&tx)?}))
+    let attempts = attempts(&tx, live)?;
+    let attention = attention(&tx, &attempts, live)?;
+    Ok(
+        json!({"project_id":project.id,"tasks":tasks,"usage":usage(&tx)?,"attempts":attempts,"attention":attention}),
+    )
 }
 
 pub fn recover(

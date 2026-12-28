@@ -10,7 +10,14 @@ case "$7" in *REQUIRE_INPUT*) case "$7" in *'"result":"checked"'*) ;; *) exit 1 
 payload='{"status":"completed","evidence":"checked"}'
 session=${9:-ses_$$}
 case "$7" in *CAPTURE_HANG*) printf '%s' "$NOXLET_CALLER" > pending-context; mv pending-context attempt-context ;; esac
-if [ "${7#*PASS_TO_SAM}" != "$7" ]; then
+if [ "${7#*CHECK_ARTIFACT}" != "$7" ]; then
+  case "$7" in
+    *'"error":"worker_exit"'*) test -f artifact ;;
+    *) payload='{"status":"delegate","to":"editor","title":"WRITE_ARTIFACT"}' ;;
+  esac
+elif [ "${7#*WRITE_ARTIFACT}" != "$7" ]; then
+  if [ ! -f artifact ]; then touch artifact; exit 1; fi
+elif [ "${7#*PASS_TO_SAM}" != "$7" ]; then
   case "$7" in *'"children"'*) ;; *) payload='{"status":"delegate","to":"sam","title":"CONSULT_KIM"}' ;; esac
 elif [ "${7#*RECORD_CHOICE}" != "$7" ]; then
   payload='{"status":"completed","evidence":"Confirmed","decisions":[{"title":"A","reason":"Simple"},{"title":"A","reason":"Simple"}]}'
@@ -27,7 +34,10 @@ elif [ "${7#*WAIT_FOR_MEMBER}" != "$7" ]; then
 elif [ "${7#*CONSULT_KIM}" != "$7" ]; then
   case "$7" in
     'Member: kim.'*) payload='{"status":"completed","evidence":"Kim approves"}' ;;
-    *'Kim approves'*) payload='{"status":"completed","evidence":"Consulted","decisions":[{"title":"Choose A","reason":"Fewer steps"}]}' ;;
+    *'Kim approves'*)
+      case "$7" in *'Kim approves'*'Kim approves'*) exit 1 ;; esac
+      case "$7" in *'"consultation":'*'"result":"Kim approves"'*'"reply_to":"m1"'*) ;; *) exit 1 ;; esac
+      payload='{"status":"completed","evidence":"Consulted","decisions":[{"title":"Choose A","reason":"Fewer steps"}]}' ;;
     *) payload='{"status":"ask","to":"kim","text":"CONSULT_KIM: Can we use A?"}' ;;
   esac
 elif [ "${7#*FIRST_THREAD}" != "$7" ] || [ "${7#*FROM_DISCUSSION}" != "$7" ]; then

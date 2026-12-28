@@ -1,5 +1,81 @@
 use super::*;
 
+#[test]
+fn report_separates_a_failed_attempt_from_a_refused_retry() {
+    let p = team(5, 1);
+    p.json(&["task", "CHECK_ARTIFACT"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 1);
+    p.json(&["stop"]);
+    p.json(&["task", "retry", "t2"]);
+    let path = p.0.path().join("noxlet.yaml");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("delegate: [editor]", "delegate: []"),
+    )
+    .unwrap();
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["failed"] == 1);
+    let report = p.json(&["report"]);
+    assert_eq!(report["attention"][0]["error"], "worker_exit");
+    assert_eq!(report["attention"][1]["error"], "policy_denied", "{report}");
+    assert!(report["attention"][1]["generation"].is_null());
+    assert_eq!(report["attempts"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn report_keeps_child_failure_and_partial_usage_after_retry() {
+    let p = team(5, 1);
+    p.json(&["task", "CHECK_ARTIFACT"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| {
+        s["tasks"]["done"] == 1 && s["tasks"]["failed"] == 1
+    });
+    p.json(&["stop"]);
+    assert!(p.0.path().join("artifact").exists());
+    let report = p.json(&["report"]);
+    assert_eq!(report["tasks"][0]["state"], "done");
+    assert_eq!(report["attention"][0]["root"], "t1");
+    assert_eq!(report["attention"][0]["job"], "t2");
+    assert_eq!(report["attention"][0]["error"], "worker_exit");
+    p.json(&["task", "retry", "t2"]);
+    assert!(
+        p.json(&["report"])["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["job"] == "t2" && a["state"] == "queued")
+    );
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    p.json(&["stop"]);
+    let report = p.json(&["report"]);
+    assert_eq!(report["attempts"].as_array().unwrap().len(), 4);
+    assert_eq!(report["attention"].as_array().unwrap().len(), 1);
+    assert_eq!(report["attention"][0]["generation"], 1);
+    assert_eq!(report["attention"][0]["error"], "worker_exit");
+    let editor = &report["usage"][1];
+    assert_eq!(editor["runs"], 2);
+    assert!(editor["input_tokens"].is_null());
+    assert_eq!(editor["known"]["input_tokens"], 6);
+    assert_eq!(editor["measured_runs"]["input_tokens"], 1);
+    let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .arg("report")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("t1: t2 #1 editor failed (worker_exit)") && text.contains("6 known (1/2)"),
+        "{text}"
+    );
+}
+
 fn team(max_runs: usize, depth: usize) -> Project {
     let p = Project::new();
     fs::write(
@@ -98,6 +174,10 @@ fn a_queued_child_does_not_run_on_a_revoked_delegation_after_restart() {
     });
     assert_eq!(b["tasks"][1]["error"], "policy_denied");
     assert_eq!(b["tasks"][0]["evidence"], "Child failure reported");
+    let report = p.json(&["report"]);
+    assert_eq!(report["attention"][0]["error"], "policy_denied");
+    assert!(report["attention"][0]["generation"].is_null());
+    assert_eq!(report["attempts"].as_array().unwrap().len(), 3);
     assert_eq!(
         p.db()
             .query_row("SELECT count(*) FROM observations WHERE task=2", [], |r| {

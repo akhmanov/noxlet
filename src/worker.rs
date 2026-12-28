@@ -214,7 +214,7 @@ impl Route {
         model: &str,
         session: Option<&str>,
         channel: Option<&crate::collaboration::Channel>,
-    ) -> Result<Child, Error> {
+    ) -> Result<(Child, usize), Error> {
         let mut cmd = command(project, &self.executable);
         cmd.current_dir(dir);
         if let Some(channel) = channel {
@@ -294,7 +294,7 @@ impl Route {
             if let Some(id) = session {
                 cmd.args(["--resume", id]);
             }
-            return Ok(cmd.arg(&prompt).spawn()?);
+            return Ok((cmd.arg(&prompt).spawn()?, prompt.len()));
         }
         cmd.args([
             "run",
@@ -308,7 +308,7 @@ impl Route {
         if let Some(id) = session {
             cmd.args(["--session", id]);
         }
-        cmd.spawn().map_err(Error::from)
+        Ok((cmd.spawn()?, prompt.len()))
     }
 }
 

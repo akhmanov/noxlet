@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+fn report_tracks_launch_bytes_without_repeating_the_current_body() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "pending gate"]);
+    p.json(&["ask", "--to", "kim", "Identical question"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 1);
+    p.json(&["ask", "--to", "kim", "Identical question"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 2);
+    p.json(&["stop"]);
+    let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
+    let lines = calls.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0].matches("Identical question").count(), 1);
+    assert_eq!(lines[1].matches("Identical question").count(), 2);
+    let report = p.json(&["report"]);
+    let attempts = report["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2);
+    for (i, attempt) in attempts.iter().enumerate() {
+        assert_eq!(attempt["job"], format!("x{}", i + 2));
+        assert_eq!(attempt["root"], attempt["job"]);
+        assert_eq!(attempt["prompt_bytes"], lines[i].len());
+        assert_eq!(attempt["resumed"], i == 1);
+    }
+    assert!(!report.to_string().contains("Identical question"));
+    p.db().execute_batch("UPDATE events SET data=json_remove(data,'$.prompt_bytes','$.resumed') WHERE type='worker.started'; UPDATE observations SET cost=0,output_tokens=NULL WHERE task=2;").unwrap();
+    let old = p.json(&["report"]);
+    assert!(old["attempts"][0]["prompt_bytes"].is_null());
+    assert!(old["attempts"][0]["resumed"].is_null());
+    assert_eq!(old["usage"][0]["measured_runs"]["cost"], 2);
+    assert_eq!(old["usage"][0]["measured_runs"]["output_tokens"], 1);
+    assert_eq!(old["usage"][0]["cost"], 0.01);
+}
+
 fn show_thread_text(p: &Project) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
         .current_dir(p.0.path())
@@ -383,6 +416,7 @@ fn failed_group_intake_rolls_back_and_unsubscribe_cancels_pending_wakeup() {
     p.json(&["start"]);
     p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
     assert_eq!(p.json(&["report"])["usage"], serde_json::json!([]));
+    assert_eq!(p.json(&["report"])["attention"][0]["job"], "x1");
 }
 
 #[test]
@@ -510,6 +544,10 @@ fn thread_delivery_failures_do_not_look_like_task_success() {
     p.until(&["status"], |s| s["deliveries"]["failed"] == 1);
     let h = p.json(&["thread", "show", "th1"]);
     assert_eq!(h["messages"].as_array().unwrap().len(), 1);
+    let report = p.json(&["report"]);
+    assert_eq!(report["attention"][0]["job"], "x1");
+    assert_eq!(report["attention"][0]["error"], "worker_exit");
+    assert_eq!(report["attempts"][0]["job"], "x1");
     assert_eq!(
         h["deliveries"],
         serde_json::json!([{

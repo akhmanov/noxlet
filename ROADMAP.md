@@ -24,9 +24,10 @@ The [first collaboration trials](openspec/changes/enable-member-collaboration/ev
 
 ## Next backlog from the trial
 
-1. **Show partial outcomes in `report`.** The root finished but a child timed out after writing files. Surface failed attempts and unresolved checks alongside the final result. Test with a fixture that writes a file and hangs, followed by an independent verification. Never turn a later success into a successful earlier attempt.
-2. **Measure and reduce repeated context.** The architect and reviewer each reported over 60,000 input tokens for one small change. Separate observed usage from missing usage per attempt. Compare a compact handoff against the same acceptance cases before changing prompt assembly.
-3. **Make verification independent of the working copy.** Give the tester a read-only baseline binary or fixture snapshot inside the candidate. Verify red/green behavior and JSON parity without temporarily undoing edits. Repeat with a restart between implementation and verification and track how many coordinator turns are needed.
+The [accounting comparison](openspec/changes/observe-team-run-costs/evidence.md) exposed failed attempts and partial usage, measured a reduction in duplicate message bytes and gave the tester frozen binaries for both versions. Remaining questions:
+
+1. **Where does provider input grow?** Compare a narrow file selection against a full project review with identical acceptance criteria. Separate provider-reported tokens from prompt bytes before attributing cost to Noxlet.
+2. **When does coordination help?** Compare equivalent multi-member work with fewer coordinator turns, a restart between implementation and verification, and the same independent review. Count operator interventions and missed issues alongside launch counts.
 
 ## Before public release
 

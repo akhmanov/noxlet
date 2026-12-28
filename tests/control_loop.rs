@@ -323,6 +323,10 @@ fn lost_supervisor_quarantines_attempt_until_exact_confirmation() {
     p.until(&["status"], |_| p.0.path().join("calls").exists());
     foreground.child.kill().unwrap();
     foreground.child.wait().unwrap();
+    let report = p.json(&["report"]);
+    assert_eq!(report["attempts"][0]["state"], "needs_reconciliation");
+    assert_eq!(report["attention"][0]["job"], "t1");
+    assert!(report["attempts"][0]["input_tokens"].is_null());
     assert_eq!(
         p.json(&["worker", "list"])["workers"],
         serde_json::json!([])

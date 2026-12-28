@@ -159,7 +159,7 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
             "id":format!("t{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(1)?,
             "state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let history = crate::conversation::history(&tx, thread, task, &revision)?;
+    let mut history = crate::conversation::history(&tx, thread, task, &revision)?;
     let records = decisions::current(&tx, thread)?;
     let consultation=tx.query_row(
         "SELECT p.id,j.member,j.state,j.evidence,j.error FROM posts p JOIN jobs j ON j.delivery=p.id
@@ -167,6 +167,25 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
          WHERE p.origin=?1 AND p.generation=?2 AND p.kind='question' AND r.revision=?3 AND p.generation>?4",
         params![task,previous,revision,retry_base],|r|Ok(json!({"message":format!("m{}",r.get::<_,i64>(0)?),
               "member":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?}))).optional()?;
+    // Keep identities and ordering even without a native session. Only reference
+    // bodies already supplied in this same input, never other posts with equal text.
+    let active = delivery.map(|id| format!("m{id}"));
+    for post in &mut history {
+        let source = if active
+            .as_ref()
+            .is_some_and(|id| post["id"] == *id && post["text"] == title)
+        {
+            "instruction"
+        } else if consultation.as_ref().is_some_and(|answer| {
+            post["reply_to"] == answer["message"] && post["text"] == answer["result"]
+        }) {
+            "consultation.result"
+        } else {
+            continue;
+        };
+        post.as_object_mut().unwrap().remove("text");
+        post["text_from"] = json!(source);
+    }
     let prerequisites=tx.prepare("SELECT j.id,j.evidence FROM dependencies d JOIN jobs j ON d.prerequisite=j.id WHERE d.task=?1 ORDER BY j.id")?
         .query_map([task],|r|Ok(json!({"id":format!("t{}",r.get::<_,i64>(0)?),"result":r.get::<_,String>(1)?})))?.collect::<rusqlite::Result<_>>()?;
     let answers = answers(&tx, task, &revision)?;
@@ -221,7 +240,13 @@ pub fn answers(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn launched(db: &mut Connection, claim: &Claim, pid: u32) -> Result<(), Error> {
+pub fn launched(
+    db: &mut Connection,
+    claim: &Claim,
+    pid: u32,
+    prompt_bytes: usize,
+    resumed: bool,
+) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute(
         "UPDATE runs SET pid=?3,state='running' WHERE task=?1 AND generation=?2 AND state='launching'",
@@ -232,7 +257,7 @@ pub fn launched(db: &mut Connection, claim: &Claim, pid: u32) -> Result<(), Erro
     append(
         &tx,
         "worker.started",
-        json!({"job":claim.task,"generation":claim.generation,"pid":pid}),
+        json!({"job":claim.task,"generation":claim.generation,"pid":pid,"prompt_bytes":prompt_bytes,"resumed":resumed}),
     )?;
     tx.commit()?;
     Ok(())

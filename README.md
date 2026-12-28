@@ -12,7 +12,7 @@ Use macOS or Linux, Rust stable with rustfmt and Clippy, `just`, and the OpenSpe
 just run --help
 just run --version
 just check
-openspec status --change dogfood-autonomous-team-development
+openspec status --change observe-team-run-costs
 ```
 
 `just` uses the normal Rust installation unless `.tools/cargo/bin/cargo` exists in the checkout. For setup, worktrees and the exact checks, see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -85,7 +85,7 @@ noxlet stop
 
 Use `noxlet log --follow --after 0 --json` in a second terminal to follow the history. A question frees the worker slot for independent work. Its answer requeues only the affected task. Completed work is not replayed. An ambiguous run blocks further dispatch for the project and is reported as `needs_reconciliation`.
 
-Use `noxlet report --json` for results, handoffs and observed usage. See [recovery](docs/cli.md#retry-and-reconciliation) before retrying interrupted work.
+Use `noxlet report` for results and failed attempts, including failures under a completed parent. [The JSON report](docs/cli.md#reading-a-report) breaks down prompt size and measured usage by attempt. See [recovery](docs/cli.md#retry-and-reconciliation) before retrying interrupted work.
 
 | Question | Read |
 | --- | --- |

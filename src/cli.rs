@@ -606,6 +606,21 @@ impl Cli {
                 if self.json {
                     println!("{report}");
                 } else {
+                    for item in records(&report, "attention") {
+                        let generation = item["generation"]
+                            .as_i64()
+                            .map_or_else(String::new, |g| format!(" #{g}"));
+                        let reason = item["error"]
+                            .as_str()
+                            .map_or_else(String::new, |e| format!(" ({e})"));
+                        println!(
+                            "Attention {}: {}{generation} {} {}{reason}",
+                            item["root"].as_str().unwrap(),
+                            item["job"].as_str().unwrap(),
+                            item["member"].as_str().unwrap(),
+                            item["state"].as_str().unwrap()
+                        );
+                    }
                     for task in records(&report, "tasks") {
                         println!(
                             "{}  {}  {}",
@@ -621,10 +636,15 @@ impl Cli {
                     }
                     for usage in report["usage"].as_array().unwrap() {
                         let number = |key: &str| {
-                            if usage[key].is_null() {
+                            if !usage[key].is_null() {
+                                usage[key].to_string()
+                            } else if usage["known"][key].is_null() {
                                 "unknown".to_owned()
                             } else {
-                                usage[key].to_string()
+                                format!(
+                                    "{} known ({}/{})",
+                                    usage["known"][key], usage["measured_runs"][key], usage["runs"]
+                                )
                             }
                         };
                         println!(
@@ -632,7 +652,7 @@ impl Cli {
                             usage["member"].as_str().unwrap(),
                             usage["model"].as_str().unwrap(),
                             usage["runs"],
-                            usage["elapsed_ms"],
+                            number("elapsed_ms"),
                             number("input_tokens"),
                             number("output_tokens"),
                             number("cost")
