@@ -57,8 +57,9 @@ impl Channel {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        // Bound each read even when the caller disconnects mid-request.
-        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        // macOS can inherit O_NONBLOCK from the listener. Only the accepted
+        // stream should wait for fragments, within one deadline for the frame.
+        socket.set_nonblocking(false)?;
         socket.set_write_timeout(Some(Duration::from_millis(100)))?;
         let mut operation = None;
         let result = (|| -> Result<Value, Error> {
@@ -66,11 +67,13 @@ impl Channel {
             let mut data = Vec::new();
             let mut buf = [0; 4096];
             while !data.ends_with(b"\n") {
-                if data.len() >= MAX_FRAME || Instant::now() >= deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if data.len() >= MAX_FRAME || remaining.is_zero() {
                     return Err(stale());
                 }
+                socket.set_read_timeout(Some(remaining))?;
                 let n = socket.read(&mut buf).map_err(|_| stale())?;
-                if n == 0 || data.len() + n > MAX_FRAME {
+                if n == 0 || data.len() + n > MAX_FRAME || Instant::now() >= deadline {
                     return Err(stale());
                 }
                 data.extend_from_slice(&buf[..n]);

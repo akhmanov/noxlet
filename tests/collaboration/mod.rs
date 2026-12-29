@@ -438,6 +438,63 @@ fn independent_members_use_two_slots_but_never_share_one_member() {
 }
 
 #[test]
+fn fragmented_member_frame_is_bounded_and_only_complete_commands_commit() {
+    use std::{io::Write, net::TcpStream};
+    let p = team(4, 1);
+    p.json(&["task", "CAPTURE_HANG"]);
+    p.json(&["start"]);
+    let file = p.0.path().join("attempt-context");
+    p.until(&["status"], |_| file.exists());
+    let token = fs::read_to_string(file).unwrap();
+    let (port, key) = token.split_once(':').unwrap();
+    let open = || {
+        let socket =
+            TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap()))
+                .unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+    };
+    let response = |socket| {
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let request = serde_json::json!({"command":"Task","to":"editor","title":"check","key":"one","wait":false});
+    let mut incomplete = open();
+    write!(incomplete, "{key} {request}").unwrap();
+    assert_eq!(response(incomplete)["error"]["code"], "stale_attempt");
+    assert_eq!(
+        p.json(&["task", "list"])["tasks"].as_array().unwrap().len(),
+        1
+    );
+    let mut split = open();
+    write!(split, "{key} ").unwrap();
+    // Observe the gap without exceeding the receive deadline. A nonblocking
+    // accepted socket can reject the command before the second write.
+    split
+        .set_read_timeout(Some(Duration::from_millis(85)))
+        .unwrap();
+    let mut byte = [0];
+    let gap = split.peek(&mut byte);
+    assert!(
+        matches!(gap,Err(ref e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::TimedOut)),
+        "premature response: {gap:?}"
+    );
+    split
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    writeln!(split, "{request}").unwrap();
+    assert_eq!(response(split)["value"]["id"], "t2");
+    assert_eq!(
+        p.json(&["task", "list"])["tasks"].as_array().unwrap().len(),
+        2
+    );
+    fs::write(p.0.path().join("release"), "").unwrap();
+}
+
+#[test]
 fn live_channel_refuses_changed_revision_and_forged_secret() {
     let p = team(4, 1);
     p.json(&["task", "CAPTURE_HANG"]);
