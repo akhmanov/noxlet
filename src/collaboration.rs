@@ -324,7 +324,8 @@ pub fn delegate(
             "No remaining calls for delegation and continuation",
         ));
     }
-    let step = team.step(to)?;
+    let mut step = team.step(to)?;
+    step.workspace = c.assignment.workspace.clone();
     tx.execute(
         "INSERT INTO jobs(parent,root,depth,max_depth,title,assignment,parent_generation,thread,body) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![c.task, root, depth + 1, max_depth, title, step,c.generation,c.thread,body],

@@ -40,6 +40,9 @@ pub struct Outcome {
 pub enum Action {
     /// Queue the first root under an operator-owned launch and time limit.
     Create {
+        /// Pin the existing working directory for trusted workers in this series.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
         #[arg(long)]
         key: String,
         #[arg(long)]
@@ -72,14 +75,21 @@ pub enum Action {
     Resume { id: String },
     /// Permanently close admission without killing an active process.
     Cancel { id: String },
-    /// Accept a completed replacement for one failed child while stopped.
+    /// Settle one failed child by replacement or inspected writer output while stopped.
     Resolve {
         id: String,
         task: String,
         #[arg(long)]
         generation: i64,
+        #[arg(
+            long,
+            required_unless_present = "inspected_revision",
+            conflicts_with = "inspected_revision"
+        )]
+        replacement: Option<String>,
+        /// Attest to the exact output revision after checking termination and effects.
         #[arg(long)]
-        replacement: String,
+        inspected_revision: Option<String>,
         #[arg(long)]
         reason: String,
     },
@@ -233,6 +243,7 @@ impl Action {
     pub fn operator(&self, p: &Project) -> Result<Value, Error> {
         match self {
             Self::Create {
+                workspace,
                 key,
                 to,
                 for_hours,
@@ -251,9 +262,14 @@ impl Action {
                 if let Some(b) = &brief {
                     check_text("body", b, 32768, true)?;
                 }
-                let fp = decisions::revision(
-                    &json!([to, title, brief, for_hours, max_runs, cadence]).to_string(),
-                );
+                let mut request = json!([to, title, brief, for_hours, max_runs, cadence]);
+                if let Some(path) = workspace {
+                    let path = path.to_str().ok_or_else(|| {
+                        Error::new("invalid_workspace", "Expected a UTF-8 workspace path")
+                    })?;
+                    request.as_array_mut().unwrap().push(json!(path));
+                }
+                let fp = decisions::revision(&request.to_string());
                 store::write(p, |tx| {
                     if let Some((id, old)) = tx
                         .query_row(
@@ -271,7 +287,10 @@ impl Action {
                         }
                         return receipt(tx, id);
                     }
-                    let step = p.team.step(to)?;
+                    let mut step = p.team.step(to)?;
+                    if let Some(path) = workspace {
+                        step.workspace = Some(crate::assignment::Workspace::select(p, path)?);
+                    }
                     if step.agent.tools == crate::team::Tools::None {
                         return Err(Error::new(
                             "member_denied",
@@ -355,9 +374,13 @@ impl Action {
                 task,
                 generation,
                 replacement,
+                inspected_revision,
                 reason,
             } => {
                 check_text("reason", reason, 2048, false)?;
+                if let Some(rev) = inspected_revision {
+                    check_text("revision", rev, 128, false)?;
+                }
                 if !store::exists(p)? {
                     return Err(Error::new("unknown_cycle", "Unknown series"));
                 }
@@ -365,30 +388,45 @@ impl Action {
                 store::write(p, |tx| {
                     let n = lookup(tx, id)?;
                     let target:Option<(i64,i64)>=tx.query_row(
-                        "SELECT a.id,a.thread FROM jobs a JOIN jobs b ON a.parent=b.parent AND b.member=a.member AND b.root=a.root
+                        "SELECT a.id,a.thread FROM jobs a
                          JOIN cycles c ON c.root=a.root JOIN series s ON c.series=s.id
-                         WHERE s.id=?1 AND 't'||a.id=?2 AND a.generation=?3 AND 't'||b.id=?4
-                         AND a.state='failed' AND b.state='done' AND b.id>a.id AND a.delivery IS NULL AND b.delivery IS NULL
+                         WHERE s.id=?1 AND 't'||a.id=?2 AND a.generation=?3 AND a.parent IS NOT NULL
+                         AND a.state='failed' AND a.delivery IS NULL
                          AND s.state IN ('active','paused') AND s.expires>unixepoch()
                          AND NOT EXISTS(SELECT 1 FROM cycles newer WHERE newer.series=s.id AND newer.ordinal>c.ordinal)
-                         AND NOT EXISTS(SELECT 1 FROM events e JOIN jobs linked ON 't'||linked.id=e.data->>'replacement'
-                            WHERE e.type='recovery.replaced' AND e.data->>'task_id'=?2 AND e.data->>'generation'=?3
-                            AND linked.id<>b.id AND linked.state NOT IN ('failed','interrupted','rejected'))
                          AND NOT EXISTS(SELECT 1 FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?2)",
-                        params![n,task,generation,replacement],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-                    let Some((job, thread)) = target else {
-                        return Err(Error::new(
+                        params![n,task,generation],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+                    let conflict = || {
+                        Error::new(
                             "cycle_conflict",
-                            "Check the failed generation and completed sibling by the same member. Inspect task show for a linked replacement first.",
-                        ));
+                            "Check the failed generation, completed sibling or inspected project timeout and unresolved effects",
+                        )
+                    };
+                    let Some((job, thread)) = target else {
+                        return Err(conflict());
+                    };
+                    let title = if let Some(replacement) = replacement {
+                        let eligible:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs a JOIN jobs b ON a.parent=b.parent AND b.member=a.member AND b.root=a.root
+                            WHERE a.id=?1 AND 't'||b.id=?2 AND b.state='done' AND b.id>a.id AND b.delivery IS NULL
+                            AND NOT EXISTS(SELECT 1 FROM events e JOIN jobs linked ON 't'||linked.id=e.data->>'replacement'
+                            WHERE e.type='recovery.replaced' AND e.data->>'task_id'='t'||a.id AND e.data->>'generation'=a.generation
+                            AND linked.id<>b.id AND linked.state NOT IN ('failed','interrupted','rejected')))",params![job,replacement],|r|r.get(0))?;
+                        if !eligible {
+                            return Err(conflict());
+                        }
+                        format!("Accepted {replacement} as replacement for {task} #{generation}")
+                    } else {
+                        let revision = inspected_revision.as_deref().ok_or_else(conflict)?;
+                        if !crate::recovery::inspectable_timeout(tx, job)? {
+                            return Err(conflict());
+                        }
+                        format!("Inspected output of {task} #{generation} at {revision}")
                     };
                     // Store the rationale as an operator record, not free text in the event stream.
                     let record = decisions::insert(
                         tx,
                         &decisions::Record {
-                            title: format!(
-                                "Accepted {replacement} as replacement for {task} #{generation}"
-                            ),
+                            title,
                             reason: reason.clone(),
                             alternatives: vec![],
                         },
@@ -396,12 +434,12 @@ impl Action {
                         Some(job),
                         Some(thread),
                         None,
-                        None,
+                        Some(*generation),
                     )?;
                     append(
                         tx,
                         "cycle.resolved",
-                        json!({"job":job,"series":id,"generation":generation,"replacement":replacement,"record":record["id"]}),
+                        json!({"job":job,"series":id,"generation":generation,"replacement":replacement,"inspected_revision":inspected_revision,"record":record["id"],"actor":"operator"}),
                     )?;
                     reconcile(tx, n, None)?;
                     snapshot(tx, n, false)
@@ -461,7 +499,7 @@ fn lookup(db: &Connection, id: &str) -> Result<i64, Error> {
 }
 
 fn receipt(db: &Connection, id: i64) -> Result<Value, Error> {
-    Ok(db.query_row("SELECT original,thread,expires,ceiling FROM series s JOIN jobs j ON j.id=s.original WHERE s.id=?1",[id],|r|Ok(json!({"id":format!("c{id}"),"root":format!("t{}",r.get::<_,i64>(0)?),"thread":format!("th{}",r.get::<_,i64>(1)?),"expires_at":r.get::<_,i64>(2)?,"max_runs":r.get::<_,i64>(3)?})))?)
+    Ok(db.query_row("SELECT original,thread,expires,ceiling,j.assignment->>'$.workspace.path' FROM series s JOIN jobs j ON j.id=s.original WHERE s.id=?1",[id],|r|Ok(json!({"id":format!("c{id}"),"root":format!("t{}",r.get::<_,i64>(0)?),"thread":format!("th{}",r.get::<_,i64>(1)?),"expires_at":r.get::<_,i64>(2)?,"max_runs":r.get::<_,i64>(3)?,"workspace":r.get::<_,Option<String>>(4)?})))?)
 }
 
 pub fn remaining(db: &Connection, task: i64) -> Result<Option<i64>, Error> {
@@ -566,9 +604,14 @@ fn snapshot(db: &Connection, id: i64, live: bool) -> Result<Value, Error> {
         "SELECT c.root,c.ordinal,s.state,c.due,s.report_due,unixepoch(),s.expires,s.observed FROM series s JOIN cycles c ON c.series=s.id WHERE s.id=?1 ORDER BY ordinal DESC LIMIT 1",
         [id],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let mut v = budget(db, root)?.ok_or_else(member::denied)?;
+    v["workspace"] = json!(db.query_row(
+        "SELECT assignment->>'$.workspace.path' FROM jobs WHERE id=?1",
+        [root],
+        |r| r.get::<_, Option<String>>(0)
+    )?);
     let (ack,measured,worker_ms):(i64,i64,Option<i64>)=db.query_row("SELECT count(r.pid),count(o.elapsed_ms),sum(o.elapsed_ms) FROM cycle_jobs j JOIN runs r ON r.task=j.id LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation WHERE j.series=?1 AND r.generation>0",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let mut resolved=db.prepare("SELECT data->>'task_id',data->>'generation',data->>'replacement',data->>'record' FROM events WHERE type='cycle.resolved' AND data->>'series'=?1 ORDER BY sequence")?;
-    let resolutions=resolved.query_map([format!("c{id}")],|r|Ok(json!({"task":r.get::<_,String>(0)?,"generation":r.get::<_,i64>(1)?,"replacement":r.get::<_,String>(2)?,"record":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut resolved=db.prepare("SELECT data->>'task_id',data->>'generation',data->>'replacement',data->>'record',data->>'inspected_revision' FROM events WHERE type='cycle.resolved' AND data->>'series'=?1 ORDER BY sequence")?;
+    let resolutions=resolved.query_map([format!("c{id}")],|r|Ok(json!({"task":r.get::<_,String>(0)?,"generation":r.get::<_,i64>(1)?,"replacement":r.get::<_,Option<String>>(2)?,"record":r.get::<_,String>(3)?,"inspected_revision":r.get::<_,Option<String>>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut jobs=db.prepare("SELECT j.id,j.state,j.delivery,j.generation,a.error,a.assignment FROM cycle_jobs j JOIN jobs a ON a.id=j.id WHERE series=?1 AND ordinal=?2 AND j.state<>'done' ORDER BY j.id")?;
     let mut pending=jobs.query_map([id,ordinal],|r|{
         let prefix=if r.get::<_,Option<i64>>(2)?.is_some(){"x"}else{"t"};

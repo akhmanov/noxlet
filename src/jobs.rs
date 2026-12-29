@@ -4,6 +4,7 @@ use serde_json::json;
 use crate::{Error, assignment::Step, decisions, events::append, worker::Outcome};
 
 pub struct Claim {
+    pub timeout_seconds: u64,
     pub cycle: Option<serde_json::Value>,
     pub synthesis: bool,
     pub receipts: Vec<serde_json::Value>,
@@ -233,8 +234,12 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
         json!({"job":task,"generation":generation,"revision":revision,"member":member,"thread":format!("th{thread}")}),
     )?;
     let cycle = crate::cycle::context(&tx, task)?;
+    let timeout_seconds = agent
+        .timeout()
+        .min(team.agents.get(member).map_or(300, |m| m.timeout()));
     tx.commit()?;
     Ok(Some(Claim {
+        timeout_seconds,
         cycle,
         synthesis,
         receipts,
@@ -291,7 +296,7 @@ pub fn launched(
     append(
         &tx,
         "worker.started",
-        json!({"job":claim.task,"generation":claim.generation,"pid":pid,"prompt_bytes":prompt_bytes,"resumed":resumed}),
+        json!({"job":claim.task,"generation":claim.generation,"pid":pid,"prompt_bytes":prompt_bytes,"resumed":resumed,"timeout_seconds":claim.timeout_seconds}),
     )?;
     tx.commit()?;
     Ok(())

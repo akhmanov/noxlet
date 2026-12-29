@@ -134,7 +134,8 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
     let mut workers = vec![];
     if live {
         let mut stmt = tx.prepare(
-            "SELECT r.task,r.generation,r.pid,r.member,t.title,r.route,r.state,t.delivery,t.assignment->>'adapter'
+            "SELECT r.task,r.generation,r.pid,r.member,t.title,r.route,r.state,t.delivery,t.assignment->>'adapter',
+                CASE WHEN t.assignment->>'tools'='project' THEN t.assignment->>'$.workspace.path' END
                         FROM runs r JOIN jobs t ON t.id=r.task WHERE r.state='running' ORDER BY r.task",
         )?;
         workers = stmt
@@ -142,7 +143,7 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
                 Ok(json!({
                     "task_id": format!("{}{}",if r.get::<_,Option<i64>>(7)?.is_some(){"x"}else{"t"},r.get::<_,i64>(0)?),"adapter":r.get::<_,String>(8)?,
                     "generation": r.get::<_,i64>(1)?,
-                    "pid": r.get::<_,i64>(2)?,
+                    "pid": r.get::<_,i64>(2)?,"workspace":r.get::<_,Option<String>>(9)?,
                     "member": r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"phase":r.get::<_,String>(6)?
                 }))
             })?
@@ -472,6 +473,9 @@ fn execute(
     }
     let (dir, restricted) = match execution::directory(project, &claim, profile) {
         Ok(v) => v,
+        Err(e) if e.code == "workspace_changed" => {
+            return finish(&mut db, Outcome::Failed("workspace_changed"));
+        }
         Err(_) => {
             return finish(&mut db, Outcome::Failed("policy_denied"));
         }
@@ -536,6 +540,7 @@ fn execute(
     let handle = runtime.spawn(worker::observe(
         child,
         cancel,
+        Duration::from_secs(claim.timeout_seconds),
         route.claude,
         restricted,
         trace,

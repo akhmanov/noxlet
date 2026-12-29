@@ -65,5 +65,9 @@ pub fn directory(
             "Member needs trusted project tools",
         ));
     }
-    Ok((project.root.clone(), false))
+    let dir = match &step.workspace {
+        Some(w) => w.checked(project)?,
+        None => project.root.clone(),
+    };
+    Ok((dir, false))
 }

@@ -273,11 +273,21 @@ impl Route {
         }
         if channel.is_some() {
             input["member_guide"] = json!(include_str!("../docs/member-guide.md"));
+            input["timeout_seconds"] = json!(claim.timeout_seconds);
+            if step.workspace.is_some() {
+                input["workspace"] = json!(dir);
+            }
         }
         let tools = if step.agent.tools == crate::team::Tools::None {
             " Use no tools."
         } else if !step.agent.skills.is_empty() {
-            input["available_skills"] = json!(step.agent.skills);
+            let mut catalog = json!(step.agent.skills);
+            if step.workspace.is_some() {
+                for (name, skill) in &step.agent.skills {
+                    catalog[name]["source"] = json!(project.root.join(&skill.source));
+                }
+            }
+            input["available_skills"] = catalog;
             " Use relevant available_skills on demand: load once via the native skill tool if it resolves the listed source, otherwise read that SKILL.md. Resolve relative resources from its directory."
         } else {
             ""
@@ -632,6 +642,7 @@ async fn capture(
 pub async fn observe(
     mut child: Child,
     stop: oneshot::Receiver<()>,
+    limit: Duration,
     claude: bool,
     restricted: bool,
     trace: bool,
@@ -650,7 +661,7 @@ pub async fn observe(
             Err(reason)=>reason,
         },
         _ = stop => Outcome::Interrupted,
-        _ = tokio::time::sleep(Duration::from_secs(300)) => Outcome::Failed("timeout"),
+        _ = tokio::time::sleep(limit) => Outcome::Failed("timeout"),
     };
     // An exited direct child is not sufficient if another process still holds its pipes.
     let result = match timeout(Duration::from_secs(2), async {

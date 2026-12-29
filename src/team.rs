@@ -70,6 +70,7 @@ pub enum Recovery {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Member {
+    timeout_seconds: Option<u64>,
     recovery: Option<Recovery>,
     permissions: Option<Permissions>,
     skills: Option<skills::Selection>,
@@ -221,6 +222,7 @@ fn discover(
                     let file = markdown(root, Path::new(path))?;
                     m.permissions = m.permissions.take().or(file.permissions);
                     m.recovery = m.recovery.or(file.recovery);
+                    m.timeout_seconds = m.timeout_seconds.or(file.timeout_seconds);
                     m.skills = m.skills.take().or(file.skills);
                     m.mode = m.mode.take().or(file.mode);
                     m.instructions = m.instructions.take().or(file.instructions);
@@ -264,6 +266,8 @@ struct Config {
 }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<Recovery>,
     pub permissions: Permissions,
@@ -481,6 +485,13 @@ impl Team {
             agent.description = member.description;
             agent.permissions = member.permissions.unwrap_or_default();
             agent.recovery = member.recovery;
+            if member
+                .timeout_seconds
+                .is_some_and(|s| !(1..=3600).contains(&s))
+            {
+                return Err(invalid(&format!("{name} timeout_seconds must be 1–3600")));
+            }
+            agent.timeout_seconds = member.timeout_seconds;
             agent.tools = member.tools.unwrap_or(agent.tools);
             if agent.tools == Tools::None && agent.permissions != Permissions::default() {
                 return Err(invalid(&format!(
@@ -578,11 +589,16 @@ impl Team {
             .ok_or_else(|| Error::new("unknown_member", format!("Unknown member {name}")))?;
         Ok(Step {
             name: name.into(),
+            workspace: None,
             agent: agent.clone(),
         })
     }
 }
 impl Agent {
+    pub fn timeout(&self) -> u64 {
+        self.timeout_seconds.unwrap_or(300)
+    }
+
     pub fn selector(&self, model: String) -> String {
         match &self.effort {
             Some(e) => format!("{model}#{e}"),

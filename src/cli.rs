@@ -56,7 +56,11 @@ enum Command {
     /// Print the offline Markdown guide for an external operator or AI agent.
     Guide,
     /// Initialize a project in the current directory.
-    Init,
+    Init {
+        /// Upgrade a stopped, backed-up schema 19 queue in place.
+        #[arg(long)]
+        upgrade: bool,
+    },
     /// Check local execution prerequisites without starting a worker.
     Doctor,
     /// Choose an OpenCode model and configure a user or project connection.
@@ -101,6 +105,9 @@ enum Command {
         /// Load an assigned skill when queuing this task.
         #[arg(long)]
         skill: Option<String>,
+        /// Run trusted project workers in this existing directory (operator only).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
         /// Use an existing discussion (for example th1).
         #[arg(long, value_name = "ID")]
         thread: Option<String>,
@@ -478,6 +485,7 @@ impl Cli {
                 after,
                 require_approval: false,
                 skill: None,
+                workspace: None,
             } if after.is_empty() => Request::Task {
                 to: to.clone(),
                 title: title.clone(),
@@ -586,7 +594,17 @@ impl Cli {
                 }
                 return Ok(());
             }
-            Command::Init => Project::init()?,
+            Command::Init { upgrade: false } => Project::init()?,
+            Command::Init { upgrade: true } => {
+                let p = Project::discover(false)?;
+                if p.root != std::env::current_dir()?.canonicalize()? {
+                    return Err(Error::new(
+                        "upgrade_conflict",
+                        "Run init --upgrade in the company root",
+                    ));
+                }
+                p
+            }
             Command::Cycle(crate::cycle::Action::Create { .. }) => Project::discover(true)?,
             Command::Cycle(_) => Project::discover(false)?,
             Command::Stop
@@ -775,6 +793,7 @@ impl Cli {
                 title,
                 to,
                 skill,
+                workspace,
                 thread,
                 every_minutes,
                 after,
@@ -787,6 +806,7 @@ impl Cli {
                     ));
                 }
                 let options = store::Intake {
+                    workspace: workspace.as_deref(),
                     body: input(*body_stdin, body_file.as_ref(), "body")?,
                     every: *every_minutes,
                     after,
@@ -1018,7 +1038,14 @@ impl Cli {
                     ))
                 });
             }
-            Command::Init => {
+            Command::Init { upgrade: true } => {
+                store::upgrade(&project)?;
+                show(
+                    &json!({"project_id":project.id,"schema":store::VERSION}),
+                    &|_| ui.receipt(&format!("Queue upgraded to schema {}", store::VERSION)),
+                );
+            }
+            Command::Init { upgrade: false } => {
                 store::initialize(&project)?;
                 show(&json!({"project_id":project.id}), &|_| {
                     ui.initialized(&project)

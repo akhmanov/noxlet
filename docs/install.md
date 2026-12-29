@@ -1,5 +1,15 @@
 # Install a Noxlet binary locally
 
+## Development queue upgrade
+
+The development CLI uses schema 20 so older supervisors cannot silently ignore working directories or attempt limits. **These steps apply only when moving from schema 19 (v0.2.0) to this development build.**
+
+1. Stop supervision using the previous executable. Resolve uncertain ownership first. Keep the old binary and configuration and back up the entire stopped state securely, including any saved connections. Do not mix versions on a queue.
+2. From the original company root with the correct `NOXLET_HOME`, run the new binary's `noxlet init --upgrade`. It verifies the stopped queue and changes its version without rewriting assignments. No worker starts. Previously queued tasks keep their original project directory and five-minute default.
+3. Check `noxlet status`, `noxlet task list` and `noxlet decision` before starting. Use `noxlet team show MEMBER` to inspect time limits for new assignments.
+
+To roll back, stop the new supervisor and restore the old state backup, configuration and binary together. Do not edit SQLite's version manually. For an independent trial, select a fresh home instead of upgrading.
+
 ## Upgrading from 0.1.0
 
 **Stop each project's supervisor with the old executable before upgrading.** Keep that binary, its configuration and a backup of the stopped state. Noxlet 0.2.0 uses SQLite schema 19 and refuses 0.1.0 queues (schema 16). There is no automatic conversion or reset.

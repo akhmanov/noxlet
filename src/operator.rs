@@ -53,6 +53,7 @@ impl Settings {
         let mut members = serde_json::Map::new();
         for (id, a) in &team.agents {
             let mut record = json!(a);
+            record["timeout_seconds"] = json!(a.timeout());
             record["id"] = json!(id);
             record["source"] = json!(team.sources.get(id).map_or("noxlet.yaml", String::as_str));
             record["adapter"] = json!(a.adapter);

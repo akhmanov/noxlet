@@ -160,6 +160,15 @@ impl Ui {
             );
         }
     }
+    // Word wrapping consumes the separator. Escape spaces in stacked paths
+    // so two distinct directories cannot collapse into one displayed value.
+    fn path(&self, label: &str, path: &std::path::Path) {
+        let mut value = format!("{path:?}");
+        if self.tty && value.width() + 19 > self.width {
+            value = value.replace(' ', "\\x20");
+        }
+        self.field(label, &value);
+    }
     fn hint(&self, s: &str) {
         self.line(0, MUTED, s);
     }
@@ -179,14 +188,29 @@ impl Ui {
     }
 
     pub fn recovery(&self, v: &Value) {
-        for (key, label) in [
-            ("failure_class", "Failure class"),
-            ("effects", "Effects"),
-            ("replaces", "Replaces"),
-            ("replacement", "Replacement"),
-        ] {
+        for (key, label) in [("failure_class", "Failure class"), ("effects", "Effects")] {
             if let Some(value) = v[key].as_str() {
                 self.field(label, value);
+            }
+        }
+        if let Some(generation) = v["failed_generation"].as_i64() {
+            if let Some(rev) = v["inspected_revision"].as_str() {
+                self.field("Inspected revision", rev);
+                self.field("Failed generation", &generation.to_string());
+                self.field("Operator decision", text(&v["resolution"]));
+                return;
+            }
+            self.heading("Latest recorded recovery link");
+            if let Some(source) = v["replaces"].as_str() {
+                self.field("Replaces", source);
+            } else if let Some(replacement) = v["replacement"].as_str() {
+                self.field("Replacement", replacement);
+            }
+            self.field("Failed generation", &generation.to_string());
+            if let Some(record) = v["resolution"].as_str() {
+                self.field("Accepted for this link", record);
+            } else {
+                self.hint("No acceptance recorded for this link");
             }
         }
     }
@@ -216,6 +240,9 @@ impl Ui {
         ));
         if let Some(title) = v["objective"].as_str() {
             self.field("Objective", title);
+        }
+        if let Some(workspace) = v["workspace"].as_str() {
+            self.path("Workspace", workspace.as_ref());
         }
         if let Some(root) = v["root"].as_str() {
             self.field("First root", root);
@@ -316,6 +343,19 @@ impl Ui {
             self.hint(&format!("Inspect: noxlet decision show {}", text(d)));
         }
         for item in rows(&v["resolved"]) {
+            if let Some(rev) = item["inspected_revision"].as_str() {
+                self.line(
+                    2,
+                    "",
+                    &format!(
+                        "{} #{} inspected at {rev} · {}",
+                        text(&item["task"]),
+                        item["generation"],
+                        text(&item["record"])
+                    ),
+                );
+                continue;
+            }
             self.line(
                 2,
                 "",
@@ -582,6 +622,7 @@ impl Ui {
         if let Some(p) = m["profile"].as_str() {
             self.field("Profile", p);
         }
+        self.field("Timeout", &format!("{} s", m["timeout_seconds"]));
         self.heading("Collaboration");
         if m["permissions"]["inspect_project"] == true {
             self.field("Inspection", "project-wide");
@@ -650,6 +691,9 @@ impl Ui {
             );
         }
         self.line(2, "", &t.title);
+        if let Some(w) = &t.assignment.workspace {
+            self.path("Workspace", &w.path);
+        }
         if self.verbose {
             self.field("Discussion", &t.thread);
         }
@@ -683,6 +727,8 @@ impl Ui {
                 let mut title = t.title.clone();
                 if let (Some(replacement), Some(record)) = (&t.replacement, &t.resolution) {
                     title = format!("resolved by {replacement} ({record}) · {title}");
+                } else if let Some(record) = &t.resolution {
+                    title = format!("inspected ({record}) · {title}");
                 }
                 if !t.blocked_by.is_empty() {
                     title += &format!("  (blocked by {})", t.blocked_by.join(", "));
@@ -736,6 +782,9 @@ impl Ui {
         }
         self.line(0, state_style(&t.state).1, &self.badge(&t.state));
         self.field("Assigned to", &who(&t.assignment.name));
+        if let Some(w) = &t.assignment.workspace {
+            self.path("Workspace", &w.path);
+        }
         self.field("Discussion", &t.thread);
         self.field("Attempts", &t.generation.to_string());
         if let Some(id) = &t.parent {
@@ -1168,22 +1217,17 @@ impl Ui {
                 })
                 .collect(),
         );
+        for w in list {
+            if let Some(path) = w["workspace"].as_str() {
+                self.path(&format!("Workspace {}", text(&w["task_id"])), path.as_ref());
+            }
+        }
     }
 
     pub fn status(&self, project: &Project, s: &Value, config: Option<&Value>) {
-        let name = project
-            .root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
         let state = text(&s["supervisor"]);
-        let path = env::home_dir()
-            .and_then(|h| project.root.strip_prefix(h).ok())
-            .map_or_else(
-                || project.root.clone(),
-                |p| std::path::Path::new("~").join(p),
-            );
         if self.tty {
+            let name = format!("{:?}", project.root.file_name().unwrap_or_default());
             let badge = self.badge(state);
             let gap = self
                 .width
@@ -1193,7 +1237,7 @@ impl Ui {
             if gap >= 2 {
                 println!(
                     "  {}{:gap$}{}",
-                    self.paint(BOLD, &clean(&name)),
+                    self.paint(BOLD, &name),
                     "",
                     self.paint(state_style(state).1, &badge)
                 );
@@ -1201,10 +1245,13 @@ impl Ui {
                 self.line(0, BOLD, &name);
                 self.line(0, state_style(state).1, &badge);
             }
-            self.hint(&path.display().to_string());
+        }
+        // Debug paths escape controls and literal backslashes without lossy conversion.
+        self.path("Project", &project.root);
+        self.path("Noxlet home", &project.home);
+        if self.tty {
             println!();
         } else {
-            self.field("Project", &path.display().to_string());
             self.field("Supervisor", state);
         }
         for (key, label) in [("tasks", "Tasks"), ("deliveries", "Deliveries")] {
@@ -1374,6 +1421,7 @@ impl Ui {
             if s["tasks"]["queued"] != 0 || s["deliveries"]["queued"] != 0 {
                 self.hint("Run noxlet start to begin processing.");
             } else if s["tasks"].as_object().unwrap().values().all(|n| *n == 0) {
+                self.hint("No tasks in this project and home. Expected existing work? Compare both paths with trusted launch details before submitting.");
                 match config["team"].as_object().unwrap().len() {
                     0=>self.hint("Define a member in noxlet.yaml or .noxlet/team/."),
                     n if n>1 && config["default_member"].is_null()=>self.hint("Choose a recipient with noxlet team, then use noxlet task --to <MEMBER> \"Your assignment\"."),
@@ -1404,10 +1452,11 @@ impl Ui {
                 .as_str()
                 .map_or_else(String::new, |e| format!(" ({e})"));
             if let Some(record) = item["resolution"].as_str() {
-                reason.push_str(&format!(
-                    " · resolved by {} ({record})",
-                    text(&item["replacement"])
-                ));
+                if let Some(replacement) = item["replacement"].as_str() {
+                    reason.push_str(&format!(" · resolved by {replacement} ({record})"));
+                } else {
+                    reason.push_str(&format!(" · inspected ({record})"));
+                }
             }
             self.line(
                 0,

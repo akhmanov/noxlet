@@ -229,9 +229,14 @@ pub fn activate(
     if instructions.trim().is_empty() {
         return Err(invalid(format!("Empty skill {name}")));
     }
+    let location = if step.workspace.is_some() {
+        project.root.join(source)
+    } else {
+        source.to_owned()
+    };
     step.agent.instructions.push_str(&format!(
         "\n\nActive skill {name} ({}). Resolve relative resources from its directory.\n{}",
-        skill.source,
+        location.display(),
         instructions.trim()
     ));
     step.agent.skills.remove(name);

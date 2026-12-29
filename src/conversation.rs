@@ -418,15 +418,25 @@ fn post(
     } else {
         None
     };
+    let workspace = if let Some(source) = scope {
+        tx.query_row("SELECT assignment FROM jobs WHERE id=?1", [source], |r| {
+            r.get::<_, crate::assignment::Step>(0)
+        })?
+        .workspace
+    } else {
+        caller.and_then(|c| c.assignment.workspace.clone())
+    };
     for target in &recipients {
         join(tx, thread, target)?;
+        let mut step = team.step(target)?;
+        step.workspace = workspace.clone();
         tx.execute(
             "INSERT INTO jobs(thread,title,assignment,delivery,subscribed,root,max_runs,max_depth)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 thread,
                 text,
-                team.step(target)?,
+                step,
                 id,
                 !targets.contains(target),
                 root,

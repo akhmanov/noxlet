@@ -53,6 +53,10 @@ Check ownership, revision, generation and pinned versus loaded recipients under 
 
 ## Recovery
 
+Schema 20 fences old supervisors that would ignore workspace and timeout metadata. `init --upgrade` validates a stopped version 19 queue under the project lock and an immediate transaction. It changes only the version. `assignment.rs` pins canonical workspace identity in the existing assignment. Delegation, scoped deliveries and continuation copy that identity. `execution.rs` checks the target before spawning; team discovery, the authenticated member channel and durable state stay with the control project. A working directory is not a sandbox. The worker monitor enforces the lower of the pinned and loaded timeout.
+
+The stopped operator can settle an inspected leaf writer timeout using a revision and reason. A `cycle.resolved` event with `inspected_revision` instead of a replacement points to that decision. The failed run and launch charge remain; the controller does not independently certify the inspected content.
+
 Pause stops new claims. Stop closes admission, drains briefly and interrupts owned children. A lost owner or unconfirmed exit blocks admission until the operator verifies termination and confirms the exact generation while stopped. A PID alone is insufficient. Reconciliation and retry are separate actions. Never replay a completed task on restart.
 
 `recovery.rs` checks the direct parent's pinned and loaded recovery grants, delegation chain, original instruction and worker definition. A confirmed text-only transient can reserve one retry before wake-up. Other eligible checks require an explicitly linked replacement and a separate acceptance record. Recovery events and keyed receipts commit with their effects. Failed generations remain history. A review contract is a trusted role declaration; no project tool is automatically replayed. A staged uncertainty signal fences admission even when a bad exit invalidates the worker's result. `cycle.rs` distinguishes a returning manager from an unresolved operator decision; neither can silently admit a successor.

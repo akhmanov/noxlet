@@ -34,7 +34,7 @@ pub fn class(error: &str) -> &'static str {
         "unconfirmed_exit" | "lost_owner" | "stopped" | "uncertain_effects" => "uncertain",
         "provider_exhausted" => "cooldown",
         "policy_denied" | "tool_denied" | "recipient_denied" | "run_limit" | "attempt_limit"
-        | "cycle_closed" | "session_conflict" => "policy",
+        | "cycle_closed" | "session_conflict" | "workspace_changed" => "policy",
         _ => "execution",
     }
 }
@@ -139,6 +139,21 @@ fn used(db: &Connection, id: &str) -> Result<bool, Error> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.retry','recovery.replaced','cycle.resolved') AND (data->>'task_id'=?1 OR data->>'replacement'=?1))",[id],|r|r.get(0))?)
 }
 
+pub fn inspectable_timeout(db: &Connection, job: i64) -> Result<bool, Error> {
+    let current=db.query_row("SELECT j.instruction,r.revision FROM jobs j JOIN runs r ON r.task=j.id AND r.generation=j.generation
+        WHERE j.id=?1 AND j.error='timeout' AND r.state='failed' AND r.pid IS NOT NULL AND r.intent IS NULL
+        AND j.assignment->>'tools'='project' AND j.assignment->>'recovery' IS NULL
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE parent=j.id OR state IN ('running','needs_reconciliation'))
+        AND NOT EXISTS(SELECT 1 FROM posts WHERE origin=j.id)
+        AND EXISTS(SELECT 1 FROM events WHERE type='task.failed' AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation AND data->>'error'='timeout')",
+        [job],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+    Ok(
+        current
+            .is_some_and(|(instruction, revision)| decisions::revision(&instruction) == revision)
+            && !used(db, &format!("t{job}"))?,
+    )
+}
+
 pub fn describe(db: &Connection, row: &mut Value) -> Result<(), Error> {
     if let Some(error) = row["error"]
         .as_str()
@@ -154,10 +169,12 @@ pub fn describe(db: &Connection, row: &mut Value) -> Result<(), Error> {
         row["effects"] = json!(effect);
     }
     let id = row["id"].as_str().unwrap();
-    let link=db.query_row("SELECT data->>'task_id',data->>'replacement',data->>'generation',data->>'record' FROM events
-        WHERE type IN ('recovery.replaced','cycle.resolved') AND (data->>'task_id'=?1 OR data->>'replacement'=?1) ORDER BY sequence DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,Option<String>>(3)?))).optional()?;
-    if let Some((source, replacement, generation, record)) = link {
-        if source == id {
+    let link=db.query_row("SELECT data->>'task_id',data->>'replacement',data->>'generation',data->>'record',data->>'inspected_revision' FROM events
+        WHERE type IN ('recovery.replaced','cycle.resolved') AND (data->>'task_id'=?1 OR data->>'replacement'=?1) ORDER BY sequence DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?))).optional()?;
+    if let Some((source, replacement, generation, record, inspected)) = link {
+        if let Some(rev) = inspected {
+            row["inspected_revision"] = json!(rev);
+        } else if source == id {
             row["replacement"] = json!(replacement);
         } else {
             row["replaces"] = json!(source);

@@ -96,6 +96,17 @@ case "$7" in
     esac ;;
 esac
 case "$7" in
+  *'"instruction":"INSPECT_CONTINUE"'*)
+    case "$7" in
+      *'"children"'*) request cycle next --key follow --summary 'Inspect before continuing' follow ;;
+      *) handoff task --reserve --to check DRAFT_TIMEOUT ;;
+    esac ;;
+  *'"instruction":"DRAFT_TIMEOUT"'*) echo draft >> draft; exec sleep 10 ;;
+  *'"instruction":"WORKSPACE_PAIR"'*)
+    case "$7" in
+      *'"children"'*) request decision add Checked --reason 'All receipts'; request cycle next --key follow --summary 'Checks received' follow ;;
+      *) request task --reserve --to kim check; request task --reserve --to quiet text; request ask --no-wait --to kim advice; request yield --after t2,t3,m1 ;;
+    esac ;;
   *'"instruction":"CYCLE_PLAN"'*)
     request cycle defer --key later --summary 'first outcome' --after-minutes 5 CYCLE_REVIEW ;;
   *'"instruction":"CYCLE_REVIEW"'*)

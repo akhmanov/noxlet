@@ -111,6 +111,18 @@ fn a_completed_parent_cannot_consume_a_recovery_launch() {
     assert_eq!(s["charged"], 2);
 }
 
+fn plain(p: &Project, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[test]
 fn manager_replaces_failed_review_and_accepts_it_before_series_close() {
     let p = setup("tools: project, recovery: review", "5", "RECOVERY_REVIEW");
@@ -137,21 +149,10 @@ fn manager_replaces_failed_review_and_accepts_it_before_series_close() {
     assert_eq!(manager["unsettled"][1]["manager"], "t1");
     assert_eq!(manager["unsettled"][1]["failure_class"], "execution");
     assert_eq!(s["operator_required"], false);
-    let plain = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
-            .current_dir(p.0.path())
-            .env_clear()
-            .env("NOXLET_HOME", p.0.path().join("state"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let status = plain(&["status"]);
+    let status = plain(&p, &["status"]);
     assert!(!status.contains("worker_exit"), "{status}");
     assert!(status.contains("1 failed (1 resolved)"), "{status}");
-    let list = plain(&["task", "list"]);
+    let list = plain(&p, &["task", "list"]);
     assert!(
         list.lines()
             .any(|l| l.contains("t2") && l.contains("failed") && l.contains("resolved by t3 (r1)")),
@@ -290,6 +291,22 @@ fn recovery_requires_direct_ownership_and_explicit_matching_verification() {
     resume("t3");
     let read = |args: &[&str]| serde_json::from_slice::<Value>(&member(args).stdout).unwrap();
     assert_eq!(read(&["status"])["resolved_failures"], 0);
+    let show = || {
+        let log = p.json(&["log"]);
+        let detail = plain(&p, &["task", "show", "t3"]);
+        assert_eq!(p.json(&["log"]), log);
+        let replacement = p.json(&["task", "show", "t3"]);
+        assert_eq!(replacement["state"], "done");
+        assert_eq!(replacement["replaces"], "t2");
+        assert_eq!(replacement["failed_generation"], 1);
+        let source = p.json(&["task", "show", "t2"]);
+        assert_eq!(source["state"], "failed");
+        assert_eq!(source["generation"], 1);
+        (detail, replacement)
+    };
+    let (before, completed) = show();
+    assert!(completed["resolution"].is_null());
+    assert!(read(&["task", "show", "t3"])["resolution"].is_null());
     assert!(
         read(&["task", "list"])["tasks"][1]
             .get("resolution")
@@ -302,6 +319,42 @@ fn recovery_requires_direct_ownership_and_explicit_matching_verification() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(member(&accept).stdout, done.stdout);
     assert_eq!(read(&["status"])["resolved_failures"], 1);
+    let (after, accepted) = show();
+    println!("Before acceptance:\n{before}\nAfter acceptance:\n{after}");
+    assert_eq!(read(&["task", "show", "t3"])["resolution"], "r1");
+    assert_eq!(accepted["resolution"], "r1");
+    assert_eq!(accepted["evidence"], completed["evidence"]);
+    let decision = p.json(&["decision", "show", "r1"]);
+    assert_eq!(decision["task"], "t2");
+    assert_eq!(decision["reason"], "same revision verified");
+    let source = plain(&p, &["task", "show", "t2"]);
+    for field in [
+        "failed",
+        "Failure class: model",
+        "Effects:",
+        "Replacement: t3",
+        "Accepted for this link: r1",
+    ] {
+        assert!(source.contains(field), "{source}");
+    }
+    assert!(
+        before.contains("No acceptance recorded for this link")
+            && !before.contains("Accepted for this link")
+            && after
+                .lines()
+                .any(|line| line == "Accepted for this link: r1"),
+        "Before acceptance:\n{before}\nAfter acceptance:\n{after}"
+    );
+    for detail in [&before, &after] {
+        assert!(detail.lines().any(|line| line == "done"), "{detail}");
+        assert!(
+            detail.contains(completed["evidence"].as_str().unwrap()),
+            "{detail}"
+        );
+        assert!(detail.contains("Latest recorded recovery link"), "{detail}");
+        assert!(detail.contains("Replaces: t2"), "{detail}");
+        assert!(detail.contains("Failed generation: 1"), "{detail}");
+    }
     let inventory = read(&["task", "list"]);
     let failed = &inventory["tasks"][1];
     assert_eq!(failed["resolution"], "r1");
@@ -317,6 +370,53 @@ fn recovery_requires_direct_ownership_and_explicit_matching_verification() {
             .len(),
         1
     );
+}
+
+#[test]
+fn stopped_resolutions_show_only_the_latest_link_on_a_shared_replacement() {
+    let p = setup("tools: project, recovery: review", "8", "CAPTURE_HANG");
+    p.json(&["start"]);
+    for title in ["BAD_EXIT", "BROKEN", "equivalent check"] {
+        assert!(
+            member(&p, &["task", "--to", "check", title])
+                .status
+                .success()
+        );
+    }
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["task", "show", "t4"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    let unlinked = plain(&p, &["task", "show", "t4"]);
+    assert!(!unlinked.contains("recovery link"));
+    assert!(!unlinked.contains("Failed generation"));
+    assert!(!unlinked.contains("for this link"));
+    for (task, record) in [("t2", "r1"), ("t3", "r2")] {
+        p.json(&[
+            "cycle",
+            "resolve",
+            "c1",
+            task,
+            "--generation",
+            "1",
+            "--replacement",
+            "t4",
+            "--reason",
+            "Equivalent result",
+        ]);
+        let detail = plain(&p, &["task", "show", "t4"]);
+        assert!(detail.starts_with(&unlinked), "{detail}");
+        assert!(detail.contains("Latest recorded recovery link"), "{detail}");
+        assert!(detail.contains(&format!("Replaces: {task}")), "{detail}");
+        assert!(detail.contains("Failed generation: 1"), "{detail}");
+        assert!(
+            detail.contains(&format!("Accepted for this link: {record}")),
+            "{detail}"
+        );
+        assert_eq!(detail.matches("Replaces:").count(), 1);
+        assert_eq!(detail.matches("Accepted for this link:").count(), 1);
+        assert_eq!(p.json(&["decision", "show", record])["author"], "operator");
+    }
+    assert_eq!(p.json(&["status"])["resolved_failures"], 2);
 }
 
 #[test]
@@ -399,6 +499,222 @@ fn restart_refuses_already_settled_legacy_replacement() {
     assert_eq!(stale["generation"], 0, "{stale}");
     assert_eq!(stale["error"], "policy_denied");
     assert_eq!(p.json(&["cycle", "show", "c1"])["charged"], 5);
+}
+
+#[test]
+fn operator_can_settle_an_inspected_timeout_without_replaying_the_writer() {
+    let p = setup("tools: project, timeout_seconds: 1", "6", "CAPTURE_HANG");
+    assert_eq!(p.json(&["team", "show", "lead"])["timeout_seconds"], 300);
+    p.json(&["start"]);
+    assert!(
+        member(&p, &["task", "--to", "check", "HANG"])
+            .status
+            .success()
+    );
+    block(&p, "t2");
+    p.json(&["stop"]);
+    let config = p.0.path().join("noxlet.yaml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("timeout_seconds: 1", "timeout_seconds: 30"),
+    )
+    .unwrap();
+    p.json(&["start"]);
+    p.until(&["task", "show", "t2"], |t| t["state"] == "failed");
+    assert_eq!(p.json(&["task", "show", "t2"])["error"], "timeout");
+    let args = [
+        "cycle",
+        "resolve",
+        "c1",
+        "t2",
+        "--generation",
+        "1",
+        "--inspected-revision",
+        "freeze-42",
+        "--reason",
+        "Verified stopped writer and checked diff",
+    ];
+    failure(p.command(&args).output().unwrap(), "supervisor_active");
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    let before = p.json(&["log"]);
+    let mut stale = args;
+    stale[5] = "2";
+    failure(p.command(&stale).output().unwrap(), "cycle_conflict");
+    assert_eq!(p.json(&["log"]), before);
+    let s = p.json(&args);
+    assert_eq!(s["state"], "finished");
+    assert_eq!(s["charged"], 3);
+    assert_eq!(s["resolved"][0]["inspected_revision"], "freeze-42");
+    assert!(s["resolved"][0]["replacement"].is_null());
+    let source = p.json(&["task", "show", "t2"]);
+    assert_eq!(source["state"], "failed");
+    assert_eq!(source["resolution"], "r1");
+    assert_eq!(source["inspected_revision"], "freeze-42");
+    assert_eq!(
+        p.json(&["report"])["attention"][0]["inspected_revision"],
+        "freeze-42"
+    );
+    assert_eq!(p.json(&["decision", "show", "r1"])["author"], "operator");
+    assert_eq!(p.json(&["status"])["resolved_failures"], 1);
+    assert_eq!(p.json(&["report"])["attention"][0]["resolution"], "r1");
+    for cmd in [
+        &["task", "list"][..],
+        &["task", "show", "t2"],
+        &["report"],
+        &["cycle", "show", "c1"],
+    ] {
+        let text = plain(&p, cmd);
+        assert!(text.contains("r1") && !text.contains("by —"), "{text}");
+    }
+    failure(p.command(&args).output().unwrap(), "cycle_conflict");
+    failure(
+        p.command(&["task", "retry", "t2"]).output().unwrap(),
+        "cycle_closed",
+    );
+    p.json(&["start"]);
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["report"])["attempts"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn inspection_refuses_non_writers_and_non_timeout_failures() {
+    for (config, brief) in [
+        ("tools: none, timeout_seconds: 1", "INSPECT_CONTINUE"),
+        (
+            "tools: project, recovery: review, timeout_seconds: 1",
+            "INSPECT_CONTINUE",
+        ),
+        ("tools: project", "RECOVERY_BUG"),
+    ] {
+        let p = setup(config, "5", brief);
+        p.json(&["start"]);
+        p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+        p.json(&["stop"]);
+        let t = p.json(&["task", "show", "t2"]);
+        assert_eq!(
+            t["error"],
+            if brief == "RECOVERY_BUG" {
+                "implementation_failed"
+            } else {
+                "timeout"
+            }
+        );
+        let before = p.json(&["log"]);
+        failure(
+            p.command(&[
+                "cycle",
+                "resolve",
+                "c1",
+                "t2",
+                "--generation",
+                "1",
+                "--inspected-revision",
+                "rev1",
+                "--reason",
+                "Check eligibility",
+            ])
+            .output()
+            .unwrap(),
+            "cycle_conflict",
+        );
+        assert_eq!(p.json(&["log"]), before);
+        assert_eq!(
+            p.json(&["decision", "list"])["records"],
+            serde_json::json!([])
+        );
+    }
+}
+
+#[test]
+fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
+    let p = setup(
+        "tools: project, timeout_seconds: 1",
+        "4",
+        "INSPECT_CONTINUE",
+    );
+    p.json(&["start"]);
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    let before = p.json(&["cycle", "show", "c1"]);
+    assert_eq!(before["charged"], 3);
+    assert_eq!(before["reserved"], 1);
+    let args = [
+        "cycle",
+        "resolve",
+        "c1",
+        "t2",
+        "--generation",
+        "1",
+        "--inspected-revision",
+        "rev1",
+        "--reason",
+        "Saved the inspected draft",
+    ];
+    let artifact = p.0.path().join("draft");
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "draft\n");
+    let log = p.json(&["log"]);
+    p.db().execute_batch("CREATE TRIGGER reject_resolution BEFORE INSERT ON events WHEN NEW.type='cycle.resolved' BEGIN SELECT RAISE(ABORT,'no commit'); END;").unwrap();
+    failure(p.command(&args).output().unwrap(), "database_error");
+    assert_eq!(p.json(&["log"]), log);
+    assert_eq!(
+        p.json(&["decision", "list"])["records"],
+        serde_json::json!([])
+    );
+    p.db().execute_batch("DROP TRIGGER reject_resolution; UPDATE jobs SET state='needs_reconciliation' WHERE id=1").unwrap();
+    failure(p.command(&args).output().unwrap(), "cycle_conflict");
+    p.db()
+        .execute_batch("UPDATE jobs SET state='done' WHERE id=1")
+        .unwrap();
+    let accepted = p.json(&args);
+    assert_eq!(accepted["reserved"], 1);
+    assert_eq!(accepted["charged"], 3);
+    failure(
+        p.command(&["task", "retry", "t2"]).output().unwrap(),
+        "cycle_closed",
+    );
+    p.json(&["start"]);
+    let done = p.until(&["cycle", "show", "c1"], |s| s["state"] == "finished");
+    assert_eq!(done["ordinal"], 2);
+    assert_eq!(done["charged"], 4);
+    assert_eq!(fs::read_to_string(artifact).unwrap(), "draft\n");
+    assert_eq!(p.json(&["task", "show", "t2"])["generation"], 1);
+}
+
+#[test]
+fn timeout_limits_are_bounded_and_can_be_shortened_after_intake() {
+    let p = Project::new();
+    let config = p.0.path().join("noxlet.yaml");
+    let set = |n| {
+        fs::write(
+            &config,
+            format!(
+                "team: {{writer: {{instructions: Draft., tools: project, timeout_seconds: {n}}}}}\n"
+            ),
+        )
+        .unwrap()
+    };
+    for n in [0, 3601] {
+        set(n);
+        failure(
+            p.command(&["config", "validate"]).output().unwrap(),
+            "invalid_config",
+        );
+    }
+    set(900);
+    assert_eq!(p.json(&["team", "show", "writer"])["timeout_seconds"], 900);
+    p.json(&["task", "HANG"]);
+    set(1);
+    p.json(&["start"]);
+    let t = p.until(&["task", "show", "t1"], |t| {
+        t["state"] != "queued" && t["state"] != "running"
+    });
+    assert_eq!(t["error"], "timeout");
+    assert_eq!(t["assignment"]["timeout_seconds"], 900);
+    assert_eq!(p.json(&["report"])["attempts"][0]["timeout_seconds"], 1);
 }
 
 #[test]
@@ -557,6 +873,13 @@ fn inventory_scopes_resolved_failures_and_ignores_stale_generations() {
         .execute_batch("UPDATE jobs SET generation=generation+1 WHERE id=2")
         .unwrap();
     assert_eq!(p.json(&["status"])["resolved_failures"], 0);
+    let historical = plain(&p, &["task", "show", "t2"]);
+    assert!(historical.contains("Attempts: 2"), "{historical}");
+    assert!(historical.contains("Failed generation: 1"), "{historical}");
+    assert!(
+        historical.contains("Accepted for this link: r1"),
+        "{historical}"
+    );
     assert!(
         p.json(&["task", "list"])["tasks"][1]
             .get("resolution")

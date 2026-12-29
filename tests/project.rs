@@ -296,6 +296,174 @@ fn status_discovers_nearest_project_and_never_initializes() {
 }
 
 #[test]
+fn upgrading_assignment_contract_requires_explicit_stopped_intact_state() {
+    let temp = sandbox();
+    let p = temp.path();
+    let project = json(p, p, &["init", "--json"]);
+    let task = json(p, p, &["task", "--require-approval", "before", "--json"]);
+    let db = p
+        .join("state/projects")
+        .join(project["project_id"].as_str().unwrap())
+        .join("state.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.pragma_update(None, "user_version", 19).unwrap();
+    let upgrade = ["init", "--upgrade", "--json"];
+    let old = fs::read(&db).unwrap();
+    assert_eq!(
+        error(p, p, &["status", "--json"])["error"]["code"],
+        "unsupported_schema"
+    );
+    assert_eq!(fs::read(&db).unwrap(), old);
+    conn.execute_batch("UPDATE jobs SET state='needs_reconciliation'")
+        .unwrap();
+    let unresolved = fs::read(&db).unwrap();
+    assert_eq!(error(p, p, &upgrade)["error"]["code"], "upgrade_conflict");
+    assert_eq!(fs::read(&db).unwrap(), unresolved);
+    conn.execute_batch("UPDATE jobs SET state='waiting'")
+        .unwrap();
+    assert_eq!(json(p, p, &upgrade)["schema"], 20);
+    assert_eq!(json(p, p, &["task", "list", "--json"])["tasks"][0], task);
+    assert_eq!(
+        json(p, p, &["decision", "--json"])["decisions"][0]["id"],
+        "d1"
+    );
+    assert_eq!(
+        json(p, p, &["report", "--json"])["attempts"],
+        serde_json::json!([])
+    );
+    conn.execute_batch("PRAGMA user_version=19; ALTER TABLE runs DROP COLUMN prompt_trace")
+        .unwrap();
+    let missing_column = fs::read(&db).unwrap();
+    assert_eq!(error(p, p, &upgrade)["error"]["code"], "unsupported_schema");
+    assert_eq!(fs::read(&db).unwrap(), missing_column);
+    conn.execute_batch("DROP VIEW cycle_budget").unwrap();
+    let incomplete = fs::read(&db).unwrap();
+    assert_eq!(error(p, p, &upgrade)["error"]["code"], "unsupported_schema");
+    assert_eq!(fs::read(&db).unwrap(), incomplete);
+}
+
+#[test]
+fn terminal_status_distinguishes_a_space_at_the_wrap_boundary() {
+    use nix::pty::{Winsize, openpty};
+    use std::io::Read;
+    let temp = sandbox();
+    let root = temp.path();
+    fs::write(
+        root.join("noxlet.yaml"),
+        "team: {lead: {instructions: Coordinate.}}",
+    )
+    .unwrap();
+    let status = |home: &str| {
+        let size = Winsize {
+            ws_row: 24,
+            ws_col: 16,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pair = openpty(Some(&size), None).unwrap();
+        let slave = fs::File::from(pair.slave);
+        let mut master = fs::File::from(pair.master);
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
+            .env("NOXLET_HOME", home)
+            .env("TERM", "xterm")
+            .env("NO_COLOR", "1")
+            .arg("status")
+            .stdout(slave.try_clone().unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        // The child has exited. Drain all available fragments with the slave
+        // still open (closing the last slave reports EIO on Linux).
+        rustix::io::ioctl_fionbio(&master, true).unwrap();
+        let mut buf = Vec::new();
+        if let Err(e) = master.read_to_end(&mut buf) {
+            assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        let text = String::from_utf8_lossy(&buf);
+        assert!(text.contains("Noxlet home"), "{text}");
+        text.into_owned()
+    };
+    let suffix = |tail: &str| root.join(tail).to_string_lossy().into_owned();
+    let n = 12 - (suffix("").len() + 1) % 12;
+    let prefix = "a".repeat(n);
+    let plain = status(&suffix(&format!("{prefix}g")));
+    let spaced = status(&suffix(&format!("{prefix} g")));
+    assert_ne!(plain, spaced);
+    assert!(spaced.replace("\r\n    ", "").contains("\\x20g"));
+}
+
+#[test]
+fn status_identifies_selected_queue_before_first_task() {
+    let temp = sandbox();
+    let base = temp.path().canonicalize().unwrap();
+    let first = base.join("first");
+    let second = base.join("second");
+    for root in [&first, &second] {
+        fs::create_dir_all(root.join("child")).unwrap();
+        fs::write(
+            root.join("noxlet.yaml"),
+            "team: {ana: {instructions: Edit}}",
+        )
+        .unwrap();
+    }
+    let other = base.join("other");
+    let child = first.join("child");
+    let snapshot = json(&base, &child, &["status", "--json"]);
+    assert_eq!(snapshot, json(&other, &child, &["status", "--json"]));
+    assert!(!snapshot.to_string().contains(base.to_str().unwrap()));
+    for (root, home) in [(&first, &base), (&first, &other), (&second, &base)] {
+        let out = run(home, &root.join("child"), &["status"]);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let status = String::from_utf8(out.stdout).unwrap();
+        let (before, _) = status.split_once("Create your first task").unwrap();
+        let selection = format!("Project: {root:?}\nNoxlet home: {:?}", home.join("state"));
+        assert!(
+            before.contains(&selection)
+                && before.contains("No tasks in this project and home")
+                && before.contains("Compare both paths with trusted launch details"),
+            "{status}"
+        );
+        assert!(!home.join("state").exists());
+    }
+}
+
+#[test]
+fn status_escapes_selected_paths_with_default_and_relative_homes() {
+    let temp = sandbox();
+    let user = temp.path().canonicalize().unwrap();
+    let root = user.join("review\nTeam: fake\x1b[2J");
+    let child = root.join("child");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(
+        root.join("noxlet.yaml"),
+        "team: {ana: {instructions: Edit}, ben: {instructions: Draft}}",
+    )
+    .unwrap();
+    let relative = "queue\r\n\\n\x1b[0m";
+    for (setting, home) in [
+        (None, user.join(".noxlet")),
+        (Some(relative), root.join(relative)),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_noxlet"));
+        cmd.current_dir(&child).env_clear().env("HOME", &user);
+        if let Some(value) = setting {
+            cmd.env("NOXLET_HOME", value);
+        }
+        let out = cmd.arg("status").output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let status = String::from_utf8(out.stdout).unwrap();
+        assert!(!status.contains(['\x1b', '\r']) && !status.contains("\nTeam: fake"));
+        let (before, _) = status.split_once("Choose a recipient").unwrap();
+        assert!(before.contains(&format!("Project: {root:?}\nNoxlet home: {home:?}")));
+        assert!(before.contains("Compare both paths with trusted launch details"));
+        assert!(!home.exists());
+    }
+}
+
+#[test]
 fn configured_readers_and_idle_control_do_not_create_state() {
     let temp = sandbox();
     let p = temp.path();

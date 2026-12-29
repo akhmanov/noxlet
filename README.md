@@ -8,6 +8,8 @@ Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or 
 
 **[Download the latest release](https://github.com/akhmanov/noxlet/releases/latest)** for Apple Silicon, Linux x86-64 or Linux ARM64. [Verify and install the archive](docs/install.md#verify-and-install) or use Homebrew below.
 
+**Development checkout (schema 20):** the commands below for [worker workspaces](docs/cli.md#worker-workspaces), member timeouts and inspected timeout resolution are newer than v0.2.0. Use a fresh `NOXLET_HOME` or [upgrade a stopped copy of a schema 19 queue](docs/install.md#development-queue-upgrade). Keep the previous binary, configuration and backup together.
+
 ## Install with Homebrew
 
 The [Noxlet tap](https://github.com/akhmanov/homebrew-tap) downloads one prebuilt archive (about 3 MB) for your platform. No Rust toolchain is required.

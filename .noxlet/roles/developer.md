@@ -1,6 +1,7 @@
 ---
 description: Implement focused fixes and executable regression cases for Noxlet.
 tools: project
+timeout_seconds: 900
 permissions: {communicate: [cto, architect, reviewer]}
 skills: [ponytail, openspec-propose, openspec-apply-change]
 ---

@@ -26,9 +26,11 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     Ok(conn)
 }
 
-fn validate(conn: &Connection) -> Result<(), Error> {
+pub const VERSION: i64 = 20;
+
+fn validate(conn: &Connection, expected: i64) -> Result<(), Error> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version == 19
+    if version == expected
         && conn.query_row(
             "SELECT count(*)=27 FROM sqlite_schema WHERE (type='table' AND name IN ('waits','receipts',
             'supervisor','jobs','runs','events','decisions','threads','participants','posts',
@@ -42,6 +44,12 @@ fn validate(conn: &Connection) -> Result<(), Error> {
         )?
     {
         return Ok(());
+    }
+    if version == 19 && expected == VERSION {
+        return Err(Error::new(
+            "unsupported_schema",
+            "Version 19: stop with the old binary, back up the state, then run noxlet init --upgrade from the company root.",
+        ));
     }
     Err(Error::new(
         "unsupported_schema",
@@ -64,9 +72,71 @@ pub fn initialize(project: &Project) -> Result<(), Error> {
     let _lock = stopped(project)?;
     ensure_queue(project)
 }
+// Old supervisors ignore workspace and timeout metadata. Fence them out
+// before admitting any new assignments, without rewriting the existing queue.
+pub fn upgrade(project: &Project) -> Result<(), Error> {
+    if !exists(project)? {
+        return Err(Error::new(
+            "upgrade_conflict",
+            "No existing queue to upgrade",
+        ));
+    }
+    let _lock = stopped(project)?;
+    let mut db = connect(
+        &project.state.join(DATABASE),
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    validate(&tx, 19)?;
+    // Versions 19 and 20 have identical DDL. Names alone cannot detect missing columns.
+    let definitions = |db: &Connection| {
+        db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    if definitions(&tx)? != definitions(&expected)? {
+        return Err(Error::new(
+            "unsupported_schema",
+            "Expected an intact schema 19 queue",
+        ));
+    }
+    let safe:bool=tx.query_row("SELECT state='stopped' AND owner IS NULL
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE state IN ('running','needs_reconciliation'))
+        AND NOT EXISTS(SELECT 1 FROM runs WHERE state IN ('launching','running','needs_reconciliation')) FROM supervisor",[],|r|r.get(0))?;
+    if !safe {
+        return Err(Error::new(
+            "upgrade_conflict",
+            "Stop and reconcile all prior attempts with the previous executable first",
+        ));
+    }
+    if tx.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
+        || tx.prepare("PRAGMA foreign_key_check")?.exists([])?
+    {
+        return Err(Error::new(
+            "upgrade_conflict",
+            "Queue integrity check failed",
+        ));
+    }
+    let mut stmt = tx.prepare("SELECT assignment FROM jobs")?;
+    for step in stmt.query_map([], |r| r.get::<_, Step>(0))? {
+        let step = step?;
+        if step.workspace.is_some() || step.agent.timeout_seconds.is_some() {
+            return Err(Error::new(
+                "upgrade_conflict",
+                "Unexpected execution settings in version 19",
+            ));
+        }
+    }
+    drop(stmt);
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
 fn open(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = connect(&project.state.join(DATABASE), flags)?;
-    validate(&conn)?;
+    validate(&conn, VERSION)?;
     Ok(conn)
 }
 pub fn reader(project: &Project) -> Result<Connection, Error> {
@@ -167,6 +237,7 @@ const TASKS:&str="SELECT j.id,j.title,j.state,j.evidence,j.error,j.assignment,j.
 const TASK_ROWS: &str = "FROM jobs j LEFT JOIN schedules s ON s.original=j.id";
 
 pub struct Intake<'a> {
+    pub workspace: Option<&'a Path>,
     pub body: Option<String>,
     pub every: Option<u32>,
     pub after: &'a [String],
@@ -185,6 +256,15 @@ pub fn enqueue(
         crate::member::check_text("body", body, 32768, true)?;
     }
     let mut step = project.team.recipient(to)?;
+    if let Some(path) = options.workspace {
+        if step.agent.tools == crate::team::Tools::None {
+            return Err(Error::new(
+                "invalid_workspace",
+                "Text-only workers cannot use a project workspace",
+            ));
+        }
+        step.workspace = Some(crate::assignment::Workspace::select(project, path)?);
+    }
     if options.after.len() > 8 {
         return Err(Error::new(
             "invalid_dependency",
@@ -395,7 +475,8 @@ pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
                   data->>'generation' AS generation, max(data->>'error') AS error,
                   max(data->>'prompt_bytes') AS bytes, max(data->>'resumed') AS resumed,
                   max(data->>'steps') AS steps,max(data->>'tool_calls') AS tool_calls,
-                  max(data->>'cache_read_tokens') AS cache_read,max(data->>'cache_write_tokens') AS cache_write
+                  max(data->>'cache_read_tokens') AS cache_read,max(data->>'cache_write_tokens') AS cache_write,
+                  max(data->>'timeout_seconds') AS timeout_seconds
            FROM events WHERE type IN ('worker.started','worker.measured','task.failed','delivery.failed',
                'task.interrupted','delivery.interrupted','task.needs_reconciliation','delivery.needs_reconciliation')
            GROUP BY 1,2
@@ -404,7 +485,7 @@ pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
                 (CASE WHEN j.delivery IS NULL THEN 't' ELSE 'x' END)||j.id AS job_id,
                 r.generation,r.member,r.state,r.route,j.assignment->>'adapter',r.pid IS NOT NULL,
                 d.error,d.bytes,d.resumed,o.elapsed_ms,o.input_tokens,o.output_tokens,o.cost,
-                d.steps,d.tool_calls,d.cache_read,d.cache_write
+                d.steps,d.tool_calls,d.cache_read,d.cache_write,d.timeout_seconds
          FROM runs r JOIN jobs j ON j.id=r.task JOIN jobs root ON root.id=coalesce(j.root,j.id)
          LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation
          LEFT JOIN details d ON d.job=job_id AND d.generation=r.generation
@@ -423,7 +504,7 @@ pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
             "input_tokens":r.get::<_,Option<i64>>(12)?,"output_tokens":r.get::<_,Option<i64>>(13)?,
             "cost":r.get::<_,Option<f64>>(14)?,"steps":r.get::<_,Option<i64>>(15)?,
             "tool_calls":r.get::<_,Option<i64>>(16)?,"cache_read_tokens":r.get::<_,Option<i64>>(17)?,
-            "cache_write_tokens":r.get::<_,Option<i64>>(18)?
+            "cache_write_tokens":r.get::<_,Option<i64>>(18)?,"timeout_seconds":r.get::<_,Option<i64>>(19)?
         }))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -442,10 +523,11 @@ fn attention(db: &Connection, attempts: &[Value], live: bool) -> Result<Vec<Valu
                 .unwrap_or("uncertain");
             let mut item = json!({"root":a["root"],"job":a["job"],"member":a["member"],"failure_class":class,
                 "generation":a["generation"],"state":a["state"],"error":a["error"]});
-            if let Some((replacement,record))=db.query_row("SELECT data->>'replacement',data->>'record' FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?1 AND data->>'generation'=?2",
-                params![a["job"].as_str(),a["generation"].as_i64()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+            if let Some((replacement,record,revision))=db.query_row("SELECT data->>'replacement',data->>'record',data->>'inspected_revision' FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?1 AND data->>'generation'=?2",
+                params![a["job"].as_str(),a["generation"].as_i64()],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()? {
                 item["replacement"]=json!(replacement);
                 item["resolution"]=json!(record);
+                if let Some(revision)=revision {item["inspected_revision"]=json!(revision);}
             }
             items.push(item);
         }

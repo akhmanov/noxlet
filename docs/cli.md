@@ -50,11 +50,30 @@ Inspection does not initialize project state. The first accepted task, message, 
 
 The verbose status queued inventory lists `xN`, `thN`, `mN` and `@recipient` in numeric delivery ID order and is omitted when empty. Current failed delivery rows append the source thread (`thN`) and original message (`mN`) to the existing diagnostic. Both use the same snapshot as the counts and appear only in human operator `status --verbose`, without message content. Queued describes current state; it does not indicate dispatch order, eligibility or authorization to start work.
 
-`NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. Noxlet 0.2.0 uses schema 19. Keep older queues (including schema 18) with their original binaries for rollback. Repeating `init` preserves current state and configuration. Stop older supervisors with their original binary before editing configuration and use a fresh `NOXLET_HOME` for a new queue. No schema conversion or automatic reset is available. Replace `agents` with `team`, `--agent` with `--to` and `max_workers` with `limits.concurrency`.
+`NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. This development build uses schema 20. Repeating `init` preserves current state and configuration. Use a fresh home or follow the [explicit stopped upgrade from schema 19](install.md#development-queue-upgrade). No implicit migration or reset is performed.
+
+### Worker workspaces
+
+Run the controller and all operator commands in the usual company project, with the same `NOXLET_HOME`. Point trusted project workers at an existing worktree or disposable copy. For example, choose **one** submission:
+
+```sh
+noxlet task --to developer --workspace ../candidate 'Fix the failing check'
+# Or, for an independent bounded series:
+noxlet cycle create --to lead --workspace ../candidate --key review-1 \
+  --for-hours 2 --max-runs 20 --report-every-minutes 15 'Verify the candidate'
+```
+
+The company still owns team settings, trust, budgets, sessions, decisions and the queue. Inspect them there with `status`, `task list`, `task show ID`, `cycle show ID`, `report` and `decision list`. Human status shows the project root and effective home before first-task guidance. Quoted paths escape controls; stacked terminal paths show spaces as `\x20`. A matching team alone does not identify a queue. Previously independent trial queues are not imported.
+
+`--workspace` is operator-only. Relative paths start at the company root. The directory must exist and must not be the root, its ancestor or overlap the Noxlet home. The canonical path and directory identity are pinned. Project workers inherit the directory for delegation, consultations, addressed task notes, retries, schedules and later roots in the series. Ordinary thread posts do not inherit an assignment. A missing or replaced directory fails with `workspace_changed`, never a fallback to the company root. Keep the directory stable. Native sessions are separated by workspace. Text-only workers still use the restricted directory.
+
+Use only a trusted workspace: this chooses a working directory, not an OS sandbox or a verified content revision. Native tools may load files from that directory. Noxlet supplies absolute paths to assigned skills in the company or configured user catalog; resolve skill resources beside their source. Keep credentials and state outside the workspace. Use a separate directory for each simultaneous writer.
+
+### Decisions and older configurations
 
 Titles and answers must be nonempty single lines without control characters. `decision discuss d1 "Comment"` adds context without answering. Only the explicit answer reaches the worker. A changed instruction requires fresh guidance; `decision show` retains previous answers and identifies the requester. A competing or stale answer fails with `decision_conflict`.
 
-When upgrading, move process instructions from `leader`, `roles`, `workflows` and `autonomy` into ordinary members or skills. Use `task list` instead of `backlog`, `decision` instead of `decisions`, `log -f` instead of `events --follow`, and `start --foreground` instead of `run`. Recreate recurring work explicitly; old queues are not imported.
+For versions before schema 19, move process instructions from `leader`, `roles`, `workflows` and `autonomy` into ordinary members or skills. Use `task list` instead of `backlog`, `decision` instead of `decisions`, `log -f` instead of `events --follow`, and `start --foreground` instead of `run`. Recreate recurring work explicitly in a fresh queue.
 
 ## YAML teams
 
@@ -84,7 +103,7 @@ Expect `writer` first and marked as the default recipient, then `t1` for `writer
 
 ### Member definitions
 
-The smallest team is `team: {author: {instructions: Write clearly}}`. Alternatively, put the instructions in `.noxlet/team/author.md`. The filename supplies the ID. Optional YAML frontmatter between `---` lines can set `description`, `profile`, `adapter`, `model`, `effort`, `session`, `permissions`, `skills` and `tools`. YAML member fields override file fields. An explicit path such as `team: {author: ./writers/brief.md}` must resolve to a Markdown file inside the project and cannot conflict with a discovered file. Files are limited to 32 KiB and resolved instructions to 16 KiB.
+The smallest team is `team: {author: {instructions: Write clearly}}`. Alternatively, put the instructions in `.noxlet/team/author.md`. The filename supplies the ID. Optional YAML frontmatter between `---` lines can set `description`, `profile`, `adapter`, `model`, `effort`, `session`, `timeout_seconds`, `permissions`, `recovery`, `skills` and `tools`. YAML member fields override file fields. An explicit path such as `team: {author: ./writers/brief.md}` must resolve to a Markdown file inside the project and cannot conflict with a discovered file. Files are limited to 32 KiB and resolved instructions to 16 KiB.
 
 ```yaml
 default_member: author
@@ -215,6 +234,8 @@ One failed child gets **one** autonomous retry or replacement, charged against n
 
 Acceptance records a decision. A `done` replacement alone does not settle the failure. The parent judges equivalence; the CLI checks the link, generation, ownership, grant and successful execution. A failed replacement cannot itself be replaced. Use operator inspection for unresolved failures and before repeating project writes.
 
+Starting with the replacement ID, run `noxlet task show t3` as the operator. **Latest recorded recovery link** shows which task it replaces, the failed generation and either `No acceptance recorded for this link` or the acceptance ID. For example, follow `Accepted for this link: r1` with `noxlet decision show r1` to inspect the reason on the failed task. A replacement can serve multiple failures, and the link can refer to an older generation. Use `noxlet task list` for current settlement.
+
 After acceptance, `status` may show `2 failed (1 resolved)`. The resolved task is included in the two failures. `status --json` exposes this subset as `resolved_failures`, separate from `tasks.failed` (member status: `jobs.failed`, which also includes deliveries). `task list` keeps the original `failed` row and marks it `resolved by t3 (r1)`; JSON lists `replacement` and `resolution` on that row for operators, project inspectors and direct parents. Inspect the replacement with `task show t3` and the reason with `decision show r1`. An unresolved failure may still belong to a returning manager; check `cycle show` before intervening.
 
 ## Conversations
@@ -309,6 +330,15 @@ noxlet cycle resolve c1 t17 --generation 2 --replacement t18 --reason 'Same revi
 ```
 
 Only a failed child at that generation and a later successful task under the same parent and member qualify. Inspect `task show` first. If the parent already issued a linked replacement, wait for its outcome and use that ID on success. A different sibling cannot displace an outstanding or successful linked check. The operator judges equivalence. The failed attempt stays failed in `report`; the recorded replacement clears only its settlement barrier, prevents retry of that child and does not restore launch credit. It cannot resolve an uncertain process, a delivery or a failed root.
+
+For a timed-out project writer, stop supervision, verify termination and inspect the actual files and any external effects. Reconcile uncertain ownership separately. Preserve the revision and run appropriate checks before deciding whether work can continue without replay. While the grant is still open, an operator can record that inspection **instead of** a replacement:
+
+```sh
+noxlet cycle resolve c1 t15 --generation 1 --inspected-revision "$revision" \
+  --reason 'Verified termination, saved the diff and ran the focused regression; review still required'
+```
+
+Use a non-secret revision identifier (up to 128 bytes). It is recorded in history; the operator, not Noxlet, verifies the content. Only an acknowledged, failed project child with `timeout`, unchanged instructions, no review contract, no children, outgoing posts or recovery links qualifies. Outstanding process uncertainty blocks the operation. The decision does not certify product quality or mark the writer successful. It clears that generation's settlement barrier without refunding or repeating its launch. Already funded work can continue after restart. A coordinator that already chose `finish` does not start another cycle.
 
 Each positive generation is charged at claim, including retries, resumptions, deliveries and failed starts. Acknowledged launches are counted separately. Pending jobs, promised returns and a scheduled successor reserve capacity. Zero free launches does not take away existing reservations. Per-root limits also apply. Only the operator can create a new grant. No automatic integration or publication; trusted project tools still run as the local user.
 
@@ -445,6 +475,8 @@ Trust is scoped to the canonical project root. Project configuration cannot opt 
 Startup probes `--version` and `run --help` for OpenCode v2 with `--standalone`, `--model` and `--format json`. A fresh process receives the instruction and applicable question/answer pairs. A valid final result and successful process exit are both required. Defaults: one worker, up to three additional question rounds per task, five minutes per run, 1 MiB of JSON output. Raw output and stderr are not written to the event history. `status --json` includes the `adapters` map of executables and versions, fallback route, `profile`, `blocked_route` and `retry_at` (Unix seconds). Explicit exhaustion of a selected model route suspends project admission across restarts. A numeric `Retry-After` delay in an adapter error header reopens admission automatically at the deadline, rounded up. An early `resume` fails with `provider_backoff`. If the deadline is unknown, check capacity before `resume`. Exhaustion never triggers a retry or model switch. See [delegated recovery](#delegated-recovery) for eligible transient errors.
 
 `stop` closes admission, allows one second for completion, then interrupts owned workers. An unconfirmed exit or lost supervisor holds project admission for [reconciliation](#retry-and-reconciliation). A clean restart resumes admission, including after a pause.
+
+Set `timeout_seconds` on a team member in YAML or Markdown frontmatter (1–3600 seconds, default 300). For example, `developer: {instructions: Implement the brief., tools: project, timeout_seconds: 900}`. `team show developer` displays the configured limit. An attempt uses the smaller of the limit pinned at assignment and the current startup configuration. Restart to apply a shorter limit; increasing the setting does not extend an existing assignment. `report --json` includes the effective `timeout_seconds` for acknowledged attempts when recorded. A series deadline limits admission separately.
 
 The default `NOXLET_PROFILE=no-tools` uses a dedicated directory and an OpenCode tool-deny policy. A reported tool attempt fails the run. `trusted` permits explicitly configured project tools. Other profiles are rejected.
 

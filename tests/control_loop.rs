@@ -418,6 +418,7 @@ fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
 
 mod cycles;
 mod recovery;
+mod workspaces;
 
 struct Project(tempfile::TempDir);
 

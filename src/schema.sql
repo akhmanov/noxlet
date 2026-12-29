@@ -96,4 +96,4 @@ CREATE VIEW cycle_jobs AS SELECT c.series,c.ordinal,j.id,j.state,j.generation,j.
 CREATE VIEW cycle_budget AS SELECT s.id,s.ceiling,sum(j.generation) AS charged,
     sum(j.reserved) + EXISTS(SELECT 1 FROM cycles c WHERE c.series=s.id AND c.due IS NOT NULL) AS reserved
     FROM series s JOIN cycle_jobs j ON j.series=s.id GROUP BY s.id;
-PRAGMA user_version=19;
+PRAGMA user_version=20;
