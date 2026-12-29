@@ -43,6 +43,11 @@ fn failed_child_requires_operator_disposition_even_after_replacement() {
     failure(p.command(&wrong).output().unwrap(), "cycle_conflict");
     let result = p.json(&args);
     assert_eq!(result["state"], "finished");
+    assert_eq!(p.json(&["status"])["resolved_failures"], 1);
+    assert_eq!(
+        p.json(&["task", "list"])["tasks"][1]["resolution"],
+        result["resolved"][0]["record"]
+    );
     assert_eq!(result["charged"], 3);
     assert_eq!(result["resolved"][0]["replacement"], "t3");
     assert_eq!(p.json(&["task", "show", "t2"])["state"], "failed");

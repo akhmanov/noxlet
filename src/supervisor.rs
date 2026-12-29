@@ -104,6 +104,7 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
         }
         result[key] = counts;
     }
+    result["resolved_failures"] = json!(crate::recovery::resolved_count(&tx, None)?);
     let cycles = crate::cycle::status(&tx, live)?;
     if !cycles.is_empty() {
         result["cycles"] = json!(cycles);

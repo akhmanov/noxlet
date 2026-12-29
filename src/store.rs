@@ -121,6 +121,10 @@ pub fn write<T>(
 #[derive(Serialize)]
 pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     pub member: Option<String>,
     pub generation: i64,
@@ -140,6 +144,8 @@ pub struct Task {
 }
 fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
+        replacement: row.get(13)?,
+        resolution: row.get(14)?,
         id: format!("t{}", row.get::<_, i64>(0)?),
         title: row.get(1)?,
         body: row.get(12)?,
@@ -157,8 +163,8 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 const TASKS:&str="SELECT j.id,j.title,j.state,j.evidence,j.error,j.assignment,j.thread,j.member,j.generation,j.parent,
- (SELECT json_group_array((CASE WHEN w.delivery IS NULL THEN 't' ELSE 'x' END)||w.id ORDER BY w.id) FROM waits JOIN jobs w ON w.id=target WHERE task=j.id),s.minutes,j.body
- FROM jobs j LEFT JOIN schedules s ON s.original=j.id WHERE j.delivery IS NULL";
+  (SELECT json_group_array((CASE WHEN w.delivery IS NULL THEN 't' ELSE 'x' END)||w.id ORDER BY w.id) FROM waits JOIN jobs w ON w.id=target WHERE task=j.id),s.minutes,j.body";
+const TASK_ROWS: &str = "FROM jobs j LEFT JOIN schedules s ON s.original=j.id";
 
 pub struct Intake<'a> {
     pub body: Option<String>,
@@ -223,7 +229,11 @@ pub fn enqueue(
                 params![id, interval],
             )?;
         }
-        let mut task = tx.query_row(&format!("{TASKS} AND j.id=?1"), [id], read_task)?;
+        let mut task = tx.query_row(
+            &format!("{TASKS},NULL,NULL {TASK_ROWS} WHERE j.id=?1"),
+            [id],
+            read_task,
+        )?;
         task.blocked_by.extend(blockers(tx, &task.id)?);
         Ok(task)
     })
@@ -285,7 +295,10 @@ pub fn visible_tasks(
     caller: Option<i64>,
     id: Option<&str>,
 ) -> Result<Vec<Task>, Error> {
-    let mut stmt = conn.prepare(&format!("{TASKS} AND (?1 IS NULL OR j.id=?1 OR j.parent=?1 OR j.id IN (SELECT prerequisite FROM dependencies WHERE task=?1)) AND (?2 IS NULL OR 't'||j.id=?2) ORDER BY j.id"))?;
+    let mut stmt = conn.prepare(&format!("{TASKS},r.replacement,r.resolution {TASK_ROWS}
+        LEFT JOIN ({}) r ON r.id=j.id AND (?1 IS NULL OR j.parent=?1)
+        WHERE j.delivery IS NULL AND (?1 IS NULL OR j.id=?1 OR j.parent=?1 OR j.id IN (SELECT prerequisite FROM dependencies WHERE task=?1))
+        AND (?2 IS NULL OR 't'||j.id=?2) ORDER BY j.id",crate::recovery::RESOLVED_FAILURES))?;
     let mut tasks = stmt
         .query_map(params![caller, id], read_task)?
         .collect::<rusqlite::Result<Vec<_>>>()?;

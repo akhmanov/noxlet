@@ -11,6 +11,21 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
+// Match the current failed generation, not a prior attempt or a proposed substitute.
+pub const RESOLVED_FAILURES: &str = "SELECT j.id,coalesce(j.root,j.id) AS root,
+    e.data->>'replacement' AS replacement,e.data->>'record' AS resolution
+    FROM events e JOIN jobs j ON j.id=CAST(substr(e.data->>'task_id',2) AS INTEGER)
+    WHERE e.type='cycle.resolved' AND e.data->>'task_id'='t'||j.id
+      AND e.data->>'generation'=j.generation AND j.state='failed' AND j.delivery IS NULL";
+
+pub fn resolved_count(db: &Connection, root: Option<i64>) -> Result<i64, Error> {
+    Ok(db.query_row(
+        &format!("SELECT count(*) FROM ({RESOLVED_FAILURES}) WHERE ?1 IS NULL OR root=?1"),
+        [root],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn class(error: &str) -> &'static str {
     match error {
         "provider_transient" | "timeout" => "transient",

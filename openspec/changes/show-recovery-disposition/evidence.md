@@ -1,0 +1,7 @@
+# Recovery inventory verification
+
+Base `4ecce3d`, local branch `change/show-recovery-disposition`. Four local integration scenarios failed before the change: the accepted failure still read `2 done, 1 failed` and operator and member snapshots had no resolved count. All four passed after implementation.
+
+- Tested the current parent before and after acceptance, a second unrelated root, a successful but unaccepted substitute, a stale generation in a disposable database, stopped operator resolution, mixed outcomes and human output through a pipe. Two failed tasks with one matching acceptance yielded `tasks.failed: 2` and `resolved_failures: 1`. Only the accepted row carried the decision and replacement. The unrelated member saw zero resolutions.
+- Reviewed the read path against `REVIEW.md`: status and list each use their existing read snapshot, not an external query or a new write. The join requires an exact source ID, generation and committed acceptance. A member's list retains its original visibility predicate and limits links to direct children unless project inspection is granted. No new fields on delivery rows or changes to retry admission.
+- `just check` on macOS: format and Clippy passed, 132 control-loop and 19 project tests passed, 42 strict OpenSpec validations passed. Local fixtures only. No live worker, Linux or interactive terminal run for this slice. Release v0.2.0 remains pinned to the base.

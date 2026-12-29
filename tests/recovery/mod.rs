@@ -137,17 +137,25 @@ fn manager_replaces_failed_review_and_accepts_it_before_series_close() {
     assert_eq!(manager["unsettled"][1]["manager"], "t1");
     assert_eq!(manager["unsettled"][1]["failure_class"], "execution");
     assert_eq!(s["operator_required"], false);
-    let status = Command::new(env!("CARGO_BIN_EXE_noxlet"))
-        .current_dir(p.0.path())
-        .env_clear()
-        .env("NOXLET_HOME", p.0.path().join("state"))
-        .arg("status")
-        .output()
-        .unwrap();
-    assert!(status.status.success());
+    let plain = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let status = plain(&["status"]);
+    assert!(!status.contains("worker_exit"), "{status}");
+    assert!(status.contains("1 failed (1 resolved)"), "{status}");
+    let list = plain(&["task", "list"]);
     assert!(
-        !String::from_utf8_lossy(&status.stdout).contains("worker_exit"),
-        "{status:?}"
+        list.lines()
+            .any(|l| l.contains("t2") && l.contains("failed") && l.contains("resolved by t3 (r1)")),
+        "{list}"
     );
     assert_eq!(p.json(&["report"])["attention"][0]["resolution"], "r1");
     let trace = p.json(&["report", "--commands", "--task", "t1"]);
@@ -280,12 +288,25 @@ fn recovery_requires_direct_ownership_and_explicit_matching_verification() {
     ];
     failure(member(&accept), "recovery_conflict");
     resume("t3");
+    let read = |args: &[&str]| serde_json::from_slice::<Value>(&member(args).stdout).unwrap();
+    assert_eq!(read(&["status"])["resolved_failures"], 0);
+    assert!(
+        read(&["task", "list"])["tasks"][1]
+            .get("resolution")
+            .is_none()
+    );
     let mut wrong = accept;
     wrong[6] = "t1";
     failure(member(&wrong), "recovery_conflict");
     let done = member(&accept);
     assert!(done.status.success(), "{done:?}");
     assert_eq!(member(&accept).stdout, done.stdout);
+    assert_eq!(read(&["status"])["resolved_failures"], 1);
+    let inventory = read(&["task", "list"]);
+    let failed = &inventory["tasks"][1];
+    assert_eq!(failed["resolution"], "r1");
+    assert_eq!(failed["replacement"], "t3");
+    assert!(failed.get("evidence").is_none());
     fs::write(p.0.path().join("release"), "").unwrap();
     p.until(&["cycle", "show", "c1"], |s| s["state"] == "finished");
     assert_eq!(p.json(&["task", "show", "t2"])["failure_class"], "model");
@@ -424,6 +445,40 @@ fn accepted_replacement_outside_a_series_is_not_retryable() {
     failure(
         p.command(&["task", "retry", "t2"]).output().unwrap(),
         "retry_conflict",
+    );
+}
+
+#[test]
+fn inventory_scopes_resolved_failures_and_ignores_stale_generations() {
+    let p = team("tools: project, recovery: review");
+    p.json(&["task", "--to", "lead", "RECOVERY_REVIEW"]);
+    p.json(&["start"]);
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.json(&["task", "--to", "check", "BAD_EXIT"]);
+    p.until(&["status"], |s| s["tasks"]["failed"] == 2);
+    p.json(&["task", "--to", "lead", "CAPTURE_HANG"]);
+    let scoped: Value = serde_json::from_slice(&member(&p, &["status"]).stdout).unwrap();
+    assert_eq!(scoped["resolved_failures"], 0);
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["task", "show", "t5"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    let status = p.json(&["status"]);
+    assert_eq!(status["tasks"]["failed"], 2);
+    assert_eq!(status["resolved_failures"], 1);
+    let list = p.json(&["task", "list"]);
+    let tasks = list["tasks"].as_array().unwrap();
+    assert_eq!(tasks[1]["state"], "failed");
+    assert_eq!(tasks[1]["replacement"], "t3");
+    assert_eq!(tasks[1]["resolution"], "r1");
+    assert!(tasks[3].get("resolution").is_none());
+    p.db()
+        .execute_batch("UPDATE jobs SET generation=generation+1 WHERE id=2")
+        .unwrap();
+    assert_eq!(p.json(&["status"])["resolved_failures"], 0);
+    assert!(
+        p.json(&["task", "list"])["tasks"][1]
+            .get("resolution")
+            .is_none()
     );
 }
 

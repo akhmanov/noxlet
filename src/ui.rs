@@ -672,6 +672,9 @@ impl Ui {
         while let Some((parent, prefix)) = stack.pop() {
             if let Some(t) = parent {
                 let mut title = t.title.clone();
+                if let (Some(replacement), Some(record)) = (&t.replacement, &t.resolution) {
+                    title = format!("resolved by {replacement} ({record}) · {title}");
+                }
                 if !t.blocked_by.is_empty() {
                     title += &format!("  (blocked by {})", t.blocked_by.join(", "));
                 }
@@ -1184,11 +1187,18 @@ impl Ui {
                 .iter()
                 .filter(|(_, count)| **count != 0)
                 .map(|(k, n)| {
-                    if self.tty {
+                    let mut count = if self.tty {
                         format!("{} {n} {}", state_style(k).0, k.replace('_', " "))
                     } else {
                         format!("{n} {k}")
+                    };
+                    if key == "tasks"
+                        && k == "failed"
+                        && s["resolved_failures"].as_i64().unwrap_or(0) > 0
+                    {
+                        count.push_str(&format!(" ({} resolved)", s["resolved_failures"]));
                     }
+                    count
                 })
                 .collect::<Vec<_>>();
             if self.tty && key == "deliveries" && counts.is_empty() {

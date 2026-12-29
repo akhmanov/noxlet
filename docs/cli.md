@@ -215,6 +215,8 @@ One failed child gets **one** autonomous retry or replacement, charged against n
 
 Acceptance records a decision. A `done` replacement alone does not settle the failure. The parent judges equivalence; the CLI checks the link, generation, ownership, grant and successful execution. A failed replacement cannot itself be replaced. Use operator inspection for unresolved failures and before repeating project writes.
 
+After acceptance, `status` may show `2 failed (1 resolved)`. The resolved task is included in the two failures. `status --json` exposes this subset as `resolved_failures`, separate from `tasks.failed` (member status: `jobs.failed`, which also includes deliveries). `task list` keeps the original `failed` row and marks it `resolved by t3 (r1)`; JSON lists `replacement` and `resolution` on that row for operators, project inspectors and direct parents. Inspect the replacement with `task show t3` and the reason with `decision show r1`. An unresolved failure may still belong to a returning manager; check `cycle show` before intervening.
+
 ## Conversations
 
 `ask` waits up to five minutes for one member's answer. If the supervisor is stopped, the question stays queued and the receipt tells you how to continue:

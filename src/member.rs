@@ -253,7 +253,7 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             return Ok(
-                json!({"supervisor":state,"throttled":throttled,"jobs":counts,"budget":budget}),
+                json!({"supervisor":state,"throttled":throttled,"jobs":counts,"budget":budget,"resolved_failures":crate::recovery::resolved_count(tx,(!all).then_some(root))?}),
             );
         }
         Request::Answer { id } => {
@@ -271,6 +271,10 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
                     row["body"] = json!(t.body);
                     row["evidence"] = json!(t.evidence);
                     return Ok(row);
+                }
+                if let Some(record) = t.resolution {
+                    row["resolution"] = json!(record);
+                    row["replacement"] = json!(t.replacement);
                 }
                 rows.push(row);
             }
