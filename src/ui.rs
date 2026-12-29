@@ -402,17 +402,26 @@ impl Ui {
                 "Choose an OpenCode model: noxlet setup --model provider/model"
             });
         }
+        let explicit = env::var_os("NOXLET_TRUSTED_PROJECT").is_some();
         if v["trusted"] != true {
-            self.hint(if env::var_os("NOXLET_TRUSTED_PROJECT").is_some() {
+            self.hint(if explicit {
                 "Check or unset NOXLET_TRUSTED_PROJECT: it does not match this project."
+            } else if denied && env::var("NOXLET_PROFILE").as_deref()==Ok("trusted") {
+                "NOXLET_PROFILE=trusted enables project tools once you trust this project. Review access before running noxlet trust."
             } else if interactive {
                 "Review permissions at noxlet start or save trust with noxlet trust."
             } else {
                 "Without a terminal, review the project and grant execution with noxlet trust."
             });
         }
-        if denied {
-            self.hint("To allow requested file and command access: noxlet trust --project-tools");
+        if denied && v["trusted"] == true {
+            self.hint(if env::var("NOXLET_PROFILE").as_deref()==Ok("no-tools") {
+                "NOXLET_PROFILE=no-tools overrides saved tool access. Unset NOXLET_PROFILE to use the project's grant, then run noxlet doctor."
+            } else if explicit {
+                "NOXLET_TRUSTED_PROJECT overrides saved trust. Unset it to use saved permissions, or set NOXLET_PROFILE=trusted for this launch if project access is intended."
+            } else {
+                "To allow requested file and command access: noxlet trust --project-tools"
+            });
         } else if !missing && models.is_empty() && v["trusted"] == true {
             self.hint("Run noxlet start to process queued work.");
         }

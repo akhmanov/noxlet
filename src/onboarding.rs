@@ -191,6 +191,7 @@ pub fn doctor(project: &Project) -> Result<Value, Error> {
             .or_insert_with(|| json!(executable(project, member.adapter == "claude-code").ok()));
     }
     let permission = grant(project)?;
+    let project_tools = tools_enabled(permission.unwrap_or(false))? && permission.is_some();
     let user = crate::connection::load(project)?;
     let active = user.as_ref().filter(|c| c.applies(project, &settings));
     let home = active.map_or_else(
@@ -199,7 +200,7 @@ pub fn doctor(project: &Project) -> Result<Value, Error> {
     );
     Ok(
         json!({"project":project.root,"members":team.len(),"trusted":permission.is_some(),
-        "project_tools":tools_enabled(permission.unwrap_or(false))?,"requested_by":requested(project),
+        "project_tools":project_tools,"requested_by":requested(project),
         "adapters":adapters,"missing_models":missing,"authentication":"unknown",
         "user_model":user.as_ref().map(|c|&c.model),"user_connection":active.is_some(),
         "worker_home":home}),

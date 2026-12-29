@@ -1,6 +1,90 @@
 use super::*;
 
 #[test]
+fn doctor_explains_effective_project_tools_without_changing_trust() {
+    let p = Project::new();
+    let root = p.0.path().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("noxlet.yaml"),
+        "team: {lead: {instructions: Coordinate., tools: project}}\n",
+    )
+    .unwrap();
+    let cmd = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_noxlet"));
+        c.current_dir(&root)
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env(
+                "NOXLET_OPENCODE",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/worker.sh"),
+            )
+            .env("NOXLET_MODEL", "test/fixture")
+            .args(args);
+        c
+    };
+    let project = root.to_str().unwrap();
+    let path = "NOXLET_TRUSTED_PROJECT";
+    let profile = "NOXLET_PROFILE";
+    let doctor = |vars: &[(&str, &str)]| {
+        let out = cmd(&["doctor", "--json"])
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let no_grant = doctor(&[(profile, "trusted")]);
+    assert_eq!(no_grant["trusted"], false);
+    assert_eq!(no_grant["project_tools"], false);
+    failure(
+        cmd(&["start", "--json"])
+            .env(profile, "trusted")
+            .output()
+            .unwrap(),
+        "untrusted_project",
+    );
+    failure(
+        cmd(&["doctor", "--json"])
+            .env(profile, "invalid")
+            .output()
+            .unwrap(),
+        "execution_denied",
+    );
+    assert!(!p.0.path().join("user").exists());
+    assert!(
+        cmd(&["trust", "--project-tools"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    for (key, value, trust) in [
+        (profile, "no-tools", true),
+        (path, project, true),
+        (path, "wrong-path", false),
+    ] {
+        let result = doctor(&[(key, value)]);
+        assert_eq!(result["trusted"], trust);
+        assert_eq!(result["project_tools"], false);
+        let out = cmd(&["doctor"]).env(key, value).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success()
+                && text.contains(key)
+                && !text.contains("noxlet trust --project-tools")
+                && !text.contains("noxlet start"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        doctor(&[(path, project), (profile, "trusted")])["project_tools"],
+        true
+    );
+    assert_eq!(doctor(&[])["project_tools"], true);
+}
+
+#[test]
 fn user_connection_is_explicit_scoped_and_reusable_across_trusted_projects() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = temp.path();

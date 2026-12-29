@@ -425,7 +425,9 @@ For custom OpenAI-compatible providers, reuse supports the standard `~/.config/o
 
 Interactive `start` offers saved trust, trust once for this launch, or cancel (default). Project tools require a separate grant. `noxlet trust` saves execution permission without tools; `noxlet trust --project-tools` also allows project access for eligible members. `noxlet untrust` clears the saved grant for future starts; run `stop` to end active supervision. Saved trust requires a state directory outside the checkout. Noninteractive and JSON starts never prompt.
 
-For automation, explicit environment overrides take precedence. An incorrect trusted path blocks startup even with saved trust. Replace `provider/model` with an available model ID:
+`doctor --json` reports `trusted` for execution permission and `project_tools` for effective tool permission in the current shell. A trusted tool profile alone does not grant execution. `NOXLET_TRUSTED_PROJECT` replaces saved trust: a matching path grants execution without tools unless `NOXLET_PROFILE=trusted` is also set. A mismatched path blocks startup. `NOXLET_PROFILE=no-tools` overrides saved tool access. Unset overrides and rerun `doctor` to inspect saved permissions.
+
+For automation, replace `provider/model` with an available model ID:
 
 ```sh
 export NOXLET_TRUSTED_PROJECT="$(pwd -P)"

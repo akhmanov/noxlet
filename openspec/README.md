@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [explain-effective-tool-grants](changes/explain-effective-tool-grants/proposal.md) | Match offline tool-access diagnostics to effective startup grants. |
 | [fence-settled-replacements](changes/fence-settled-replacements/proposal.md) | Keep stopped recovery from abandoning a queued linked check. |
 | [show-recovery-disposition](changes/show-recovery-disposition/proposal.md) | Distinguish accepted replacements from unresolved failures in status and task lists. |
 | [recover-autonomous-execution](changes/recover-autonomous-execution/proposal.md) | Scoped child recovery, bounded retry and actionable escalation. |
