@@ -101,6 +101,9 @@ pub struct Commands {
 impl Commands {
     pub fn begin(&mut self, req: &Request) -> &'static str {
         let name = match req {
+            Request::Replace { .. } => "task replace",
+            Request::Accept { .. } => "task accept",
+            Request::Cycle { choice, .. } => choice.name(),
             Request::Identity => "whoami",
             Request::Team => "team",
             Request::Help => "help",

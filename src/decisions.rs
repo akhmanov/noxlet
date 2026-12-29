@@ -22,7 +22,7 @@ impl Record {
     }
 }
 
-fn insert(
+pub(crate) fn insert(
     tx: &Transaction<'_>,
     record: &Record,
     author: &str,
@@ -325,6 +325,7 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
                 "Decision already answered or no longer current",
             ));
         };
+        crate::cycle::check_answer(tx, task)?;
         append(
             tx,
             "decision.resolved",
@@ -341,6 +342,7 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
         {
             append(tx, "task.queued", json!({"task_id":format!("t{task}")}))?;
         }
+        crate::cycle::settled(tx, task)?;
         show(tx, id)
     })
 }

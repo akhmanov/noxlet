@@ -28,13 +28,13 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
 
 fn validate(conn: &Connection) -> Result<(), Error> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version == 18
+    if version == 19
         && conn.query_row(
-            "SELECT count(*)=22 FROM sqlite_schema WHERE (type='table' AND name IN ('waits','receipts',
+            "SELECT count(*)=27 FROM sqlite_schema WHERE (type='table' AND name IN ('waits','receipts',
             'supervisor','jobs','runs','events','decisions','threads','participants','posts',
             'dependencies','schedules','records','discussions','preferences','cooldowns',
-            'routes','agent_sessions','observations'))
-            OR (type='view' AND name='eligible_jobs')
+            'routes','agent_sessions','observations','series','cycles','cycle_reports'))
+            OR (type='view' AND name IN ('eligible_jobs','cycle_jobs','cycle_budget'))
             OR (type='trigger' AND name='mark_requeue')
             OR (type='index' AND name='pending_question')",
             [],
@@ -228,7 +228,7 @@ pub fn enqueue(
         Ok(task)
     })
 }
-fn insert_task(
+pub(crate) fn insert_task(
     tx: &rusqlite::Transaction<'_>,
     team: &crate::team::Team,
     title: &str,
@@ -423,8 +423,18 @@ fn attention(db: &Connection, attempts: &[Value], live: bool) -> Result<Vec<Valu
             a["state"].as_str(),
             Some("failed" | "interrupted" | "needs_reconciliation")
         ) {
-            items.push(json!({"root":a["root"],"job":a["job"],"member":a["member"],
-                "generation":a["generation"],"state":a["state"],"error":a["error"]}));
+            let class = a["error"]
+                .as_str()
+                .map(crate::recovery::class)
+                .unwrap_or("uncertain");
+            let mut item = json!({"root":a["root"],"job":a["job"],"member":a["member"],"failure_class":class,
+                "generation":a["generation"],"state":a["state"],"error":a["error"]});
+            if let Some((replacement,record))=db.query_row("SELECT data->>'replacement',data->>'record' FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?1 AND data->>'generation'=?2",
+                params![a["job"].as_str(),a["generation"].as_i64()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+                item["replacement"]=json!(replacement);
+                item["resolution"]=json!(record);
+            }
+            items.push(item);
         }
     }
     // A queued retry or a refusal before claim has no run of its own yet.
@@ -507,6 +517,12 @@ pub fn recover(
         if !matches!(state.as_str(), "failed" | "interrupted") {
             return Err(conflict());
         }
+        crate::cycle::allow(&tx, task)?;
+        // A linked replacement owns any further work. Never queue both sides of the link.
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.replaced','cycle.resolved')
+            AND data->>'task_id'=?1 AND data->>'generation'=?2)",params![id,attempt],|r|r.get::<_,bool>(0))? {
+            return Err(conflict());
+        }
         if crate::collaboration::remaining(&tx, task, &project.team)? <= 0 {
             return Err(Error::new(
                 "run_limit",
@@ -540,6 +556,7 @@ pub fn recover(
         &format!("task.{next}"),
         json!({"task_id":id,"generation":attempt,"operator":true}),
     )?;
+    crate::cycle::settled(&tx, task)?;
     tx.commit()?;
     Ok(json!({"task_id":id,"state":next}))
 }

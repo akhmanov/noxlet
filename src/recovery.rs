@@ -1,0 +1,342 @@
+//! A failed child gets at most one autonomous recovery. The original run is immutable.
+use crate::{
+    Error,
+    assignment::Step,
+    collaboration as channel, cycle, decisions,
+    events::append,
+    jobs::Claim,
+    member,
+    team::{Agent, Team, Tools},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+pub fn class(error: &str) -> &'static str {
+    match error {
+        "provider_transient" | "timeout" => "transient",
+        "invalid_output" | "invalid_result" | "output_limit" | "reply_required" => "model",
+        "implementation_failed" => "implementation",
+        "unconfirmed_exit" | "lost_owner" | "stopped" | "uncertain_effects" => "uncertain",
+        "provider_exhausted" => "cooldown",
+        "policy_denied" | "tool_denied" | "recipient_denied" | "run_limit" | "attempt_limit"
+        | "cycle_closed" | "session_conflict" => "policy",
+        _ => "execution",
+    }
+}
+
+fn safe(agent: &Agent) -> bool {
+    agent.tools == Tools::None || agent.recovery.is_some()
+}
+
+pub fn effects(agent: &Agent, error: &str) -> &'static str {
+    if class(error) == "uncertain" || !safe(agent) {
+        "unknown"
+    } else if agent.tools == Tools::None {
+        "text_only"
+    } else {
+        "review_contract"
+    }
+}
+
+pub fn recipients(team: &Team, c: &Claim) -> Vec<String> {
+    if c.synthesis {
+        return vec![];
+    }
+    channel::recipients(team, c)
+        .into_iter()
+        .filter(|to| {
+            c.assignment.agent.permissions.recover.contains(to)
+                && team.agents[&c.assignment.name]
+                    .permissions
+                    .recover
+                    .contains(to)
+                && team.agents.get(to).is_some_and(safe)
+        })
+        .collect()
+}
+
+fn conflict() -> Error {
+    Error::new(
+        "recovery_conflict",
+        "Check the failed generation, replacement and remaining recovery allowance",
+    )
+}
+
+// Replaying a receipt is harmless. A new task to the same worker must not bypass recovery.
+pub fn check_new(tx: &Transaction<'_>, parent: i64, to: &str) -> Result<(), Error> {
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.parent=?1 AND j.member=?2
+        AND j.state IN ('failed','interrupted','needs_reconciliation','rejected')
+        AND NOT EXISTS(SELECT 1 FROM events WHERE type='cycle.resolved' AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation))",
+        params![parent,to],|r|r.get::<_,bool>(0))? {return Err(conflict());}
+    Ok(())
+}
+
+// Match both ends of a delegation at the failed revision. Never infer authority from a role name.
+fn permitted(db: &Transaction<'_>, team: &Team, task: i64, retry: bool) -> Result<bool, Error> {
+    let row=db.query_row("SELECT p.assignment,j.assignment,j.instruction,r.revision,j.error
+        FROM jobs j JOIN jobs p ON p.id=j.parent
+        JOIN runs r ON r.task=j.id AND r.generation=j.generation
+        WHERE j.id=?1 AND r.state='failed' AND j.delivery IS NULL AND j.parent_generation>p.retry_base AND NOT p.synthesis
+        AND p.state IN ('queued','running','blocked','waiting')
+        AND NOT EXISTS(SELECT 1 FROM events WHERE type='recovery.revoked' AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation)
+        AND ((NOT ?2 AND j.state='failed' AND j.retry_base=0) OR (?2 AND j.state='queued' AND j.retry_base=j.generation))
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE parent=j.id)
+        AND NOT EXISTS(SELECT 1 FROM posts WHERE origin=j.id)", params![task,retry],|r|{
+            Ok((r.get::<_,Step>(0)?,r.get::<_,Step>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))
+        }).optional()?;
+    let Some((parent, child, brief, original, error)) = row else {
+        return Ok(false);
+    };
+    let Some(lead) = team.agents.get(&parent.name) else {
+        return Ok(false);
+    };
+    let Some(current) = team.agents.get(&child.name) else {
+        return Ok(false);
+    };
+    let eligible = if retry {
+        child.agent.tools == Tools::None
+    } else {
+        matches!(
+            error.as_deref(),
+            Some(
+                "provider_transient"
+                    | "provider_error"
+                    | "timeout"
+                    | "worker_exit"
+                    | "invalid_result"
+                    | "invalid_output"
+                    | "output_limit"
+                    | "worker_failed"
+            )
+        )
+    };
+    Ok(eligible
+        && decisions::revision(&brief) == original
+        && safe(&child.agent)
+        && current == &child.agent
+        && lead.tools == Tools::Project
+        && parent.agent.permissions.recover.contains(&child.name)
+        && lead.permissions.recover.contains(&child.name)
+        && channel::authorized(db, task, team)?)
+}
+
+fn used(db: &Connection, id: &str) -> Result<bool, Error> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.retry','recovery.replaced','cycle.resolved') AND (data->>'task_id'=?1 OR data->>'replacement'=?1))",[id],|r|r.get(0))?)
+}
+
+pub fn describe(db: &Connection, row: &mut Value) -> Result<(), Error> {
+    if let Some(error) = row["error"]
+        .as_str()
+        .or_else(|| (row["state"] == "needs_reconciliation").then_some("lost_owner"))
+    {
+        let step: Step = db.query_row(
+            "SELECT assignment FROM jobs WHERE 't'||id=?1",
+            [row["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )?;
+        let effect = effects(&step.agent, error);
+        row["failure_class"] = json!(class(error));
+        row["effects"] = json!(effect);
+    }
+    let id = row["id"].as_str().unwrap();
+    let link=db.query_row("SELECT data->>'task_id',data->>'replacement',data->>'generation',data->>'record' FROM events
+        WHERE type IN ('recovery.replaced','cycle.resolved') AND (data->>'task_id'=?1 OR data->>'replacement'=?1) ORDER BY sequence DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,Option<String>>(3)?))).optional()?;
+    if let Some((source, replacement, generation, record)) = link {
+        if source == id {
+            row["replacement"] = json!(replacement);
+        } else {
+            row["replaces"] = json!(source);
+        }
+        row["failed_generation"] = json!(generation);
+        row["resolution"] = json!(record);
+    }
+    Ok(())
+}
+
+fn owned(
+    tx: &Transaction<'_>,
+    team: &Team,
+    c: &Claim,
+    id: &str,
+    generation: i64,
+) -> Result<(i64, String), Error> {
+    let (task,to)=tx.query_row(
+        "SELECT id,member FROM jobs WHERE 't'||id=?1 AND parent=?2 AND generation=?3 AND state='failed'",
+        params![id,c.task,generation],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))
+    ).optional()?.ok_or_else(conflict)?;
+    if !recipients(team, c).contains(&to) || !permitted(tx, team, task, false)? {
+        return Err(member::denied());
+    }
+    Ok((task, to))
+}
+
+pub fn replace(
+    tx: &Transaction<'_>,
+    team: &Team,
+    c: &Claim,
+    id: &str,
+    generation: i64,
+    title: &str,
+    body: Option<&str>,
+) -> Result<Value, Error> {
+    let (task, to) = owned(tx, team, c, id, generation)?;
+    if used(tx, id)? {
+        return Err(conflict());
+    }
+    let new = channel::delegate(tx, team, c, &to, title, body, true)?;
+    let replacement = format!("t{new}");
+    let instruction: String =
+        tx.query_row("SELECT instruction FROM jobs WHERE id=?1", [new], |r| {
+            r.get(0)
+        })?;
+    append(
+        tx,
+        "recovery.replaced",
+        json!({"job":task,"generation":generation,"replacement":replacement,"revision":decisions::revision(&instruction),"parent":format!("t{}",c.task)}),
+    )?;
+    Ok(json!({"id":replacement,"replaces":id,"failed_generation":generation,"member":to}))
+}
+
+pub fn accept(
+    tx: &Transaction<'_>,
+    team: &Team,
+    c: &Claim,
+    id: &str,
+    generation: i64,
+    replacement: &str,
+    reason: &str,
+) -> Result<Value, Error> {
+    let (task, to) = owned(tx, team, c, id, generation)?;
+    let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM events e JOIN jobs b ON 't'||b.id=e.data->>'replacement'
+        JOIN runs r ON r.task=b.id AND b.generation=r.generation AND r.revision=e.data->>'revision' AND r.state='done'
+        WHERE e.type='recovery.replaced' AND e.data->>'task_id'=?1 AND e.data->>'generation'=?2
+        AND e.data->>'replacement'=?3 AND b.state='done' AND b.parent=?4 AND b.member=?5 AND b.retry_base=0
+        AND NOT EXISTS(SELECT 1 FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?1))",
+        params![id,generation,replacement,c.task,to],|r|r.get(0))?;
+    if !valid {
+        return Err(conflict());
+    }
+    let record = decisions::insert(
+        tx,
+        &decisions::Record {
+            title: format!("Accepted {replacement} for {id} #{generation}"),
+            reason: reason.to_owned(),
+            alternatives: vec![],
+        },
+        &c.assignment.name,
+        Some(task),
+        Some(c.thread),
+        None,
+        Some(generation),
+    )?;
+    let series = cycle::budget(tx, c.task)?.map(|s| s["id"].clone());
+    append(
+        tx,
+        "cycle.resolved",
+        json!({"job":task,"generation":generation,"series":series,"replacement":replacement,"record":record["id"],"actor":c.assignment.name}),
+    )?;
+    Ok(json!({"id":record["id"],"task":id,"replacement":replacement,"generation":generation}))
+}
+
+/// Called after recording the failed generation and before releasing any wait edges.
+pub fn on_failure(
+    tx: &Transaction<'_>,
+    team: &Team,
+    c: &Claim,
+    error: &str,
+) -> Result<bool, Error> {
+    let id = format!("t{}", c.task);
+    if c.delivery.is_some() || !permitted(tx, team, c.task, false)? || used(tx, &id)? {
+        return Ok(false);
+    }
+    let available = channel::remaining(tx, c.task, team)?;
+    if cycle::allow(tx, c.task).is_err() {
+        return Ok(false);
+    }
+    if available >= 1
+        && error == "provider_transient"
+        && c.assignment.agent.tools == Tools::None
+        && c.generation == 1
+    {
+        tx.execute("UPDATE jobs SET state='queued',retry_base=generation,error=NULL,evidence=NULL WHERE id=?1",[c.task])?;
+        append(
+            tx,
+            "recovery.retry",
+            json!({"job":c.task,"generation":c.generation,"error":error}),
+        )?;
+        append(
+            tx,
+            "task.queued",
+            json!({"job":c.task,"generation":c.generation,"automatic":true}),
+        )?;
+        return Ok(true);
+    }
+    let kind = if available >= 2 {
+        "recovery.available"
+    } else {
+        "recovery.exhausted"
+    };
+    append(
+        tx,
+        kind,
+        json!({"job":c.task,"generation":c.generation,"remaining":available}),
+    )?;
+    Ok(false)
+}
+
+// Readers use the supervisor's last loaded policy, never edits to a live configuration.
+pub fn reload(tx: &Transaction<'_>, team: &Team) -> Result<(), Error> {
+    let mut q=tx.prepare("SELECT j.id,j.generation,EXISTS(SELECT 1 FROM events WHERE type='recovery.replaced' AND data->>'task_id'='t'||j.id)
+        FROM jobs j JOIN jobs p ON p.id=j.parent WHERE j.state='failed' AND p.state IN ('queued','blocked','waiting')
+        AND EXISTS(SELECT 1 FROM events WHERE type='recovery.available' AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation)
+        AND NOT EXISTS(SELECT 1 FROM events WHERE type IN ('cycle.resolved','recovery.revoked') AND data->>'task_id'='t'||j.id)")?;
+    for row in q.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })? {
+        let (task, generation, linked) = row?;
+        if !permitted(tx, team, task, false)?
+            || channel::remaining(tx, task, team)? < if linked { 0 } else { 2 }
+        {
+            append(
+                tx,
+                "recovery.revoked",
+                json!({"job":task,"generation":generation}),
+            )?;
+            cycle::settled(tx, task)?;
+        }
+    }
+    Ok(())
+}
+
+/// A pending check still belongs to the returning parent, never to an unrelated project inspector.
+pub fn manager(db: &Connection, id: &str) -> Result<Option<String>, Error> {
+    Ok(db.query_row("SELECT 't'||p.id FROM jobs j JOIN jobs p ON p.id=j.parent
+        JOIN events e ON e.type='recovery.available' AND e.data->>'task_id'=?1 AND e.data->>'generation'=j.generation
+        LEFT JOIN events link ON link.type='recovery.replaced' AND link.data->>'task_id'=?1
+        LEFT JOIN jobs b ON 't'||b.id=link.data->>'replacement'
+        WHERE 't'||j.id=?1 AND j.state='failed' AND p.state IN ('queued','running','blocked') AND NOT p.synthesis
+          AND NOT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.revoked','cycle.resolved') AND data->>'task_id'=?1)
+          AND (b.id IS NULL OR b.state IN ('queued','running','blocked','done'))",
+        [id],|r|r.get(0)).optional()?)
+}
+
+/// A stopped operator retry is a distinct, explicit authorization.
+pub fn dispatch(db: &Transaction<'_>, team: &Team, task: i64) -> Result<bool, Error> {
+    let source=db.query_row("SELECT a.id,e.type,j.instruction,e.data->>'revision',a.generation=e.data->>'generation' AND a.assignment=j.assignment
+        FROM events e JOIN jobs a ON 't'||a.id=e.data->>'task_id' JOIN jobs j ON j.id=?1
+        WHERE (e.type='recovery.replaced' AND e.data->>'replacement'='t'||?1 AND j.retry_base=0)
+        OR (e.type='recovery.retry' AND a.id=?1 AND a.generation=e.data->>'generation') LIMIT 1",[task],|r|{
+            Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?))
+        }).optional()?;
+    let Some((source, kind, instruction, revision, same_assignment)) = source else {
+        return Ok(true);
+    };
+    let retry = kind == "recovery.retry";
+    Ok(same_assignment
+        && (retry || revision == Some(decisions::revision(&instruction)))
+        && permitted(db, team, source, retry)?)
+}

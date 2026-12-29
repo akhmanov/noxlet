@@ -226,6 +226,11 @@ impl Route {
         }
         let step = &claim.assignment;
         let mut input = json!({"instruction":claim.title,"decisions":claim.answers,"thread":format!("th{}",claim.thread),"history":claim.history});
+        if !claim.synthesis
+            && let Some(cycle) = &claim.cycle
+        {
+            input["cycle"] = cycle.clone();
+        }
         if !claim.receipts.is_empty() {
             input["receipts"] = json!(claim.receipts);
         }
@@ -251,6 +256,13 @@ impl Route {
         }
         if !claim.children.is_empty() {
             input["children"] = json!(claim.children);
+        }
+        let recover = crate::recovery::recipients(&project.team, claim);
+        if !recover.is_empty() {
+            input["recover"] = json!(recover);
+            input["recovery_guide"] = json!(
+                "For eligible failed direct checks: task replace ID --generation N --key KEY TITLE, yield on its ID, verify the result, then task accept ID --generation N --replacement ID --key KEY --reason TEXT. Never repeat uncertain writes. Escalate unresolved effects."
+            );
         }
         if !claim.prerequisites.is_empty() {
             input["prerequisites"] = json!(claim.prerequisites);
@@ -351,7 +363,7 @@ impl Route {
 
 pub enum Outcome {
     Yield(Vec<i64>),
-    MemberFailure(String),
+    MemberFailure(String, crate::member::FailureKind),
     Completed(String),
     Question {
         question: String,
@@ -428,6 +440,21 @@ fn parse(
         if matches!(kind, "error" | "retry") {
             if exhausted(&event) {
                 return (throttle(&event), session, Usage::default());
+            }
+            let err = &event["error"];
+            let status = err["statusCode"]
+                .as_i64()
+                .or_else(|| err["data"]["statusCode"].as_i64())
+                .or_else(|| err["status"].as_i64());
+            if kind == "error"
+                && stream.lines().count() == 1
+                && matches!(status, Some(408 | 502 | 503 | 504))
+            {
+                return (
+                    Outcome::Failed("provider_transient"),
+                    session,
+                    Usage::default(),
+                );
             }
             return (Outcome::Failed("provider_error"), session, Usage::default());
         }

@@ -1,0 +1,213 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 77f2dd3..09bb936 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -219,6 +219,8 @@ Use returned IDs. A task gets its own thread unless `--thread` attaches it to an
+ 
+ `thread show` lists recipients from recorded deliveries (`m2 operator -> author, editor: Suggest a title.`), even after completion or subscription changes. Replies identify the original post (`m5 editor [reply to m2]: Try a shorter title.`). Context with no deliveries has no recipient label. Non-completed deliveries still appear below the messages with their ID, member, state and any error. Use `thread show --json` for the structured snapshot, including `reply_to` and delivery records.
+ 
++For operators, `thread show th1 --verbose` adds `[task tN]` to posts with a recorded task target. The label identifies the original target of that post. It says nothing about the current revision, delivery, receipt, use or approval.
++
+ `--with` lists participants, not wakeups. `thread subscribe th1 editor` opts a member into operator message events in that thread. Explicit recipients and subscribers are deduplicated. A plain thread post wakes subscribers only. `thread unsubscribe th1 editor` revokes pending subscription-only admission. Questions, task notes, member messages and replies do not broadcast. Thread history is shared context; use separate threads for separate audiences. The last 16 matching messages (up to 32 KiB) and up to four current decision records are available independently of native sessions. `--key` on `send` or `ask` makes identical client submissions replay-safe across restarts. Reusing the key for a different request fails with `message_conflict`.
+ 
+ Inside an authorized member task, `"$NOXLET_BIN" ask --to editor --no-wait "Check this claim"` returns a question receipt immediately. Member `wait m1` is a nonblocking snapshot of an owned question; use `yield --after m1` and end the turn to wait without occupying a slot. `send --to editor "Update"` does not require waiting. A message recipient returns a plain reply and cannot fan out work.
+diff --git a/src/cli.rs b/src/cli.rs
+index 3bc0ca2..25c4a0a 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -687,7 +687,9 @@ impl Cli {
+                 let value = match action {
+                     None => conversation::new_thread(&project, title.as_deref().unwrap(), with)?,
+                     Some(ThreadAction::List) => conversation::list(&store::reader(&project)?)?,
+-                    Some(ThreadAction::Show { id }) => conversation::show(&project, id)?,
++                    Some(ThreadAction::Show { id }) => {
++                        conversation::show(&project, id, !self.json && self.verbose)?
++                    }
+                     Some(ThreadAction::Subscribe { id, member }) => {
+                         conversation::subscribe(&project, id, member, true)?
+                     }
+diff --git a/src/conversation.rs b/src/conversation.rs
+index 95775f8..6118504 100644
+--- a/src/conversation.rs
++++ b/src/conversation.rs
+@@ -70,7 +70,7 @@ pub fn list(db: &Connection) -> Result<Value, Error> {
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+     Ok(json!({"threads":rows}))
+ }
+-pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
++pub fn show(project: &Project, id: &str, include_task_scope: bool) -> Result<Value, Error> {
+     let mut conn = store::reader(project)?;
+     let db = conn.transaction()?;
+     let owner = db.query_row("SELECT owner FROM supervisor", [], |r| r.get(0))?;
+@@ -86,10 +86,18 @@ pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
+             Ok(json!({"member":r.get::<_,String>(0)?,"subscribed":r.get::<_,bool>(1)?}))
+         })?
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+-    let mut s =
+-        db.prepare("SELECT id,sender,kind,body,reply_to FROM posts WHERE thread=?1 ORDER BY id")?;
++    let mut s = db.prepare(
++        "SELECT id,sender,kind,body,reply_to,CASE WHEN ?2 THEN scope END
++         FROM posts WHERE thread=?1 ORDER BY id",
++    )?;
+     let messages = s
+-        .query_map([thread], read_message)?
++        .query_map(params![thread, include_task_scope], |r| {
++            let mut message = read_message(r)?;
++            if let Some(task) = r.get::<_, Option<i64>>(5)? {
++                message["task_scope"] = json!(format!("t{task}"));
++            }
++            Ok(message)
++        })?
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+     let mut s=db.prepare("SELECT id,delivery,member,state,error,generation FROM jobs WHERE thread=?1 AND delivery IS NOT NULL ORDER BY id")?;
+     let deliveries=s.query_map([thread],|r|{
+diff --git a/src/ui.rs b/src/ui.rs
+index a6e5351..a0f80d5 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -899,6 +899,9 @@ impl Ui {
+                 let reply = m["reply_to"]
+                     .as_str()
+                     .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
++                let task = m["task_scope"]
++                    .as_str()
++                    .map_or_else(String::new, |id| format!(" [task {id}]"));
+                 let addressed = targets.get(id).map_or_else(String::new, |names| {
+                     format!(
+                         " {} {}",
+@@ -910,7 +913,7 @@ impl Ui {
+                     self.line(
+                         0,
+                         ACCENT,
+-                        &format!("{}{addressed} · {id}{reply}", who(sender)),
++                        &format!("{}{addressed} · {id}{reply}{task}", who(sender)),
+                     );
+                     self.line(0, "", text(&m["text"]));
+                     println!();
+@@ -918,7 +921,10 @@ impl Ui {
+                     self.line(
+                         0,
+                         "",
+-                        &format!("{id} {sender}{reply}{addressed}: {}", text(&m["text"])),
++                        &format!(
++                            "{id} {sender}{reply}{task}{addressed}: {}",
++                            text(&m["text"])
++                        ),
+                     );
+                 }
+             }
+diff --git a/tests/conversations/mod.rs b/tests/conversations/mod.rs
+index d1e2a01..5fc7c6f 100644
+--- a/tests/conversations/mod.rs
++++ b/tests/conversations/mod.rs
+@@ -113,12 +113,14 @@ fn report_tracks_launch_bytes_without_repeating_the_current_body() {
+     assert_eq!(old["usage"][0]["cost"], 0.01);
+ }
+ 
+-fn show_thread_text(p: &Project) -> String {
++fn show_thread_text(p: &Project, flags: &[&str]) -> String {
+     let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+         .current_dir(p.0.path())
+         .env_clear()
++        .env("HOME", p.0.path().join("user"))
+         .env("NOXLET_HOME", p.0.path().join("state"))
+         .args(["thread", "show", "th1"])
++        .args(flags)
+         .output()
+         .unwrap();
+     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+@@ -345,6 +347,67 @@ fn task_notes_do_not_cross_into_a_sibling_with_the_same_title() {
+     assert_eq!(calls.matches("only for the first task").count(), 1);
+ }
+ 
++#[test]
++fn verbose_thread_shows_only_recorded_task_targets() {
++    for (first, second) in [("t1", "t2"), ("t2", "t1")] {
++        let p = Project::new();
++        p.json(&["task", "same"]);
++        p.json(&["task", "--thread", "th1", "same"]);
++        p.json(&["send", "--task", first, "Correction"]);
++        p.json(&["send", "--thread", "th1", "Ordinary context mentions t1"]);
++        p.json(&["send", "--task", second, "Correction"]);
++        p.json(&["ask", "--task", first, "--to", "kim", "Confirm?"]);
++        // Model a historical reply without running any jobs in this inspection test.
++        p.db()
++            .execute(
++                "INSERT INTO posts(thread,sender,kind,body,reply_to,origin,generation)
++                 VALUES(1,'kim','reply','Confirmed',4,3,1)",
++                [],
++            )
++            .unwrap();
++
++        let status = p.json(&["status"]);
++        let log = p.json(&["log"]);
++        let history = p.json(&["thread", "show", "th1"]);
++        assert_eq!(status["supervisor"], "stopped");
++        assert_eq!(history["deliveries"].as_array().unwrap().len(), 1);
++        assert_eq!(p.json(&["thread", "show", "th1", "--verbose"]), history);
++        for message in history["messages"].as_array().unwrap() {
++            assert_eq!(message.as_object().unwrap().len(), 5);
++        }
++        let plain = show_thread_text(&p, &[]);
++        assert_eq!(
++            plain.lines().skip(1).take(5).collect::<Vec<_>>(),
++            [
++                "m1 operator: Correction",
++                "m2 operator: Ordinary context mentions t1",
++                "m3 operator: Correction",
++                "m4 operator -> kim: Confirm?",
++                "m5 kim [reply to m4]: Confirmed",
++            ]
++        );
++        let verbose = show_thread_text(&p, &["--verbose"]);
++        assert_eq!(
++            verbose
++                .lines()
++                .filter(|line| line.starts_with('m'))
++                .collect::<Vec<_>>(),
++            [
++                format!("m1 operator [task {first}]: Correction"),
++                "m2 operator: Ordinary context mentions t1".into(),
++                format!("m3 operator [task {second}]: Correction"),
++                format!("m4 operator [task {first}] -> kim: Confirm?"),
++                "m5 kim [reply to m4]: Confirmed".into(),
++            ]
++        );
++        assert_eq!(show_thread_text(&p, &["--verbose"]), verbose);
++        assert_eq!(p.json(&["thread", "show", "th1"]), history);
++        assert_eq!(p.json(&["status"]), status);
++        assert_eq!(p.json(&["log"]), log);
++        assert!(!p.0.path().join("calls").exists());
++    }
++}
++
+ #[test]
+ fn a_member_named_lead_is_ordinary_and_short_messages_work() {
+     let p = Project::new();
+@@ -641,7 +704,7 @@ fn thread_delivery_failures_do_not_look_like_task_success() {
+         }])
+     );
+     assert_eq!(
+-        show_thread_text(&p),
++        show_thread_text(&p, &[]),
+         "th1 · General\nm1 operator -> sam: BAD_EXIT\nx1 sam: failed worker_exit\n"
+     );
+     let log = p.json(&["log", "--task", "t1"]);
+@@ -735,7 +798,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
+     assert_eq!(event["recipients"], serde_json::json!(["kim"]));
+     let q = p.json(&["ask", "--thread", "th1", "--to", "sam", "What is ready?"]);
+     assert_eq!(p.json(&["task", "list"])["tasks"], serde_json::json!([]));
+-    let queued = show_thread_text(&p);
++    let queued = show_thread_text(&p, &[]);
+     p.json(&["start"]);
+     let h = p.until(&["thread", "show", "th1"], |h| {
+         h["messages"].as_array().unwrap().len() == 8
+@@ -779,7 +842,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
+         serde_json::json!([])
+     );
+     assert_eq!(
+-        show_thread_text(&p),
++        show_thread_text(&p, &[]),
+         concat!(
+             "th1 · Planning\n",
+             "m1 operator: shared context\n",

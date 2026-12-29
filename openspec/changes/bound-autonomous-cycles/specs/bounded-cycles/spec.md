@@ -32,6 +32,11 @@ The current coordinator root SHALL be able to select a next brief, defer a revie
 - **WHEN** a child requests continuation, a caller is stale, a generation exits unsuccessfully or only plain text suggests more work
 - **THEN** no successor is authorized by that request or text
 
+#### Scenario: Explicit replacement after a failed check
+- **WHEN** the stopped operator identifies a failed child generation and a later completed replacement under the same parent and member
+- **THEN** an operator decision and event settle that failure without rewriting its history, repeating work or refunding a charge
+- **AND** a stale generation, unrelated replacement or member-issued resolution is refused
+
 ### Requirement: Shared admission limits
 The supervisor SHALL enforce both root and series limits for every attributable generation, including advice, retries, resumptions and uncertain starts, and protect existing reservations under concurrent requests.
 

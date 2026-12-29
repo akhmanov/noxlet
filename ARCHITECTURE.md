@@ -55,6 +55,10 @@ Check ownership, revision, generation and pinned versus loaded recipients under 
 
 Pause stops new claims. Stop closes admission, drains briefly and interrupts owned children. A lost owner or unconfirmed exit blocks admission until the operator verifies termination and confirms the exact generation while stopped. A PID alone is insufficient. Reconciliation and retry are separate actions. Never replay a completed task on restart.
 
-## Proposed: bounded autonomous cycles
+`recovery.rs` checks the direct parent's pinned and loaded recovery grants, delegation chain, original instruction and worker definition. A confirmed text-only transient can reserve one retry before wake-up. Other eligible checks require an explicitly linked replacement and a separate acceptance record. Recovery events and keyed receipts commit with their effects. Failed generations remain history. A review contract is a trusted role declaration; no project tool is automatically replayed. A staged uncertainty signal fences admission even when a bad exit invalidates the worker's result. `cycle.rs` distinguishes a returning manager from an unresolved operator decision; neither can silently admit a successor.
 
-The [cycle design](openspec/changes/bound-autonomous-cycles/design.md) extends the same supervisor and task tree with an operator-owned time and launch envelope. It is not implemented. Today's `task --every-minutes` repeats the original assignment after root success; it does not wait for every descendant or enforce a total across roots.
+## Bounded autonomous cycles
+
+`cycle.rs` binds ordinary root tasks to an operator-owned grant. Schema 19 derives series membership by root, never by thread. A queued job reserves a charge, a claim consumes one generation and a staged return holds its own place. The supervisor advances a successful tree and transfers the successor reservation in a single transaction. Only the active coordinator can stage the next brief. The original assignment and local limits bound later roots; current execution checks still apply. `task --every-minutes` instead repeats a fixed assignment after root success.
+
+Progress reports commit with event cursors, without a model or free worker slot. A stopped read never advances work. The series deadline limits admission, not the lifetime of an authorized process. Pause, cancellation, reconciliation and cooldown remain separate controls. See [the cycle contract](docs/cli.md#bounded-cycles).

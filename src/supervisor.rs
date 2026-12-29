@@ -104,6 +104,10 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
         }
         result[key] = counts;
     }
+    let cycles = crate::cycle::status(&tx, live)?;
+    if !cycles.is_empty() {
+        result["cycles"] = json!(cycles);
+    }
     if verbose {
         let mut stmt = tx.prepare(
             "SELECT id,thread,delivery,member FROM jobs
@@ -151,7 +155,8 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
         }
         result["questions"] = json!(questions);
         let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title,thread FROM jobs
-            WHERE state IN ('failed','needs_reconciliation','interrupted','rejected') OR (state='running' AND NOT ?1)
+            WHERE (state IN ('failed','needs_reconciliation','interrupted','rejected') OR (state='running' AND NOT ?1))
+            AND NOT EXISTS(SELECT 1 FROM events WHERE type='cycle.resolved' AND data->>'task_id'='t'||jobs.id AND data->>'generation'=jobs.generation)
             ORDER BY state='needs_reconciliation' OR state='running' DESC,id DESC")?;
         let issues = stmt
             .query_map([live], |r| {
@@ -172,7 +177,15 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
                 Ok(issue)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        result["issues"] = json!(issues);
+        let mut external = Vec::new();
+        for issue in issues {
+            if issue["state"] != "failed"
+                || crate::recovery::manager(&tx, issue["id"].as_str().unwrap())?.is_none()
+            {
+                external.push(issue);
+            }
+        }
+        result["issues"] = json!(external);
     }
     Ok(result)
 }
@@ -332,6 +345,7 @@ pub fn run(project: &Project, profile: &str, trace: bool) -> Result<(), Error> {
     worker::prepare_restricted(project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     jobs::recover(&tx)?;
+    crate::recovery::reload(&tx, team)?;
     tx.execute("DELETE FROM routes", [])?;
     for (id, m) in &team.agents {
         let selected = settings.model_override(id)?;
@@ -373,6 +387,7 @@ pub fn run(project: &Project, profile: &str, trace: bool) -> Result<(), Error> {
     thread::scope(|scope| -> Result<(), Error> {
         let mut active = Vec::<thread::ScopedJoinHandle<'_, Result<(), Error>>>::new();
         while !stopping(&db, &closing)? {
+            crate::cycle::tick(&mut db, team)?;
             while let Some(index) = active.iter().position(|h| h.is_finished()) {
                 let result = active
                     .swap_remove(index)
@@ -491,6 +506,9 @@ fn execute(
             Err(_) => return finish(&mut db, Outcome::Failed("channel_failed")),
         }
     };
+    if crate::cycle::allow(&db, claim.task).is_err() {
+        return finish(&mut db, Outcome::Failed("cycle_closed"));
+    }
     let (child, prompt_bytes, prompt_trace) = match route.spawn(
         project,
         &claim,

@@ -2,7 +2,7 @@
 
 **Goal for v0.1:** Give a local AI team an assignment, close the terminal and return later to a verifiable result or a specific question. The operator should be able to tell who did what, which decisions were made, what failed and how much work was measured. The same CLI should serve a solo specialist and a team, in software projects and outside them.
 
-**Where we are:** The [traced company trial](openspec/changes/adopt-independent-handoffs/evidence.md) delivered a verified candidate in 18 launches from one assignment. L05, L06 and L10 are [integrated in the development CLI](openspec/changes/show-failed-delivery-sources/evidence.md#integration-checkpoint). A new cycle still needs operator initiation or a preconfigured recurring task. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md).
+**Where we are:** L05, L06 and L10 are [integrated in the development CLI](openspec/changes/show-failed-delivery-sources/evidence.md#integration-checkpoint). [L11](openspec/changes/bound-autonomous-cycles/evidence.md#l11--first-continuous-company-trial) produced two reviewed local candidates from one objective with a planned supervisor restart and assisted failure recovery. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md).
 
 ## Completed checkpoint: five assignments
 
@@ -22,7 +22,7 @@ For each assignment record acceptance, unexpected operator interventions, elapse
 
 ## Next: make the successful path repeatable
 
-**Proposed engineering checkpoint:** [Bound autonomous cycles](openspec/changes/bound-autonomous-cycles/design.md). Give one coordinator a time-limited objective and a shared launch allowance. Require two independently selected outcomes, one safe restart and a periodic local report without a second operator submission. Rehearse expiry, uncertain execution and a pending human answer with fixtures before any separately authorized live trial. Integration and publication remain separate decisions.
+**Engineering checkpoint:** [Bounded cycles](openspec/changes/bound-autonomous-cycles/design.md) support shared admission and local reports. Repeat on new work without operator rescue before claiming unattended operation. Integration and publication remain separate decisions.
 
 Address data loss, unauthorized effects or duplicate execution immediately. For other friction, try improving instructions, skills or examples first. Open an implementation change when a problem recurs or prevents an important assignment. Include a failing example and a way to verify the improvement. Keep domain-specific processes in the project team.
 

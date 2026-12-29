@@ -192,14 +192,15 @@ pub fn contacts(team: &Team, c: &Claim) -> Vec<String> {
 // Each queued, waiting or blocked task reserves one future invocation. The
 // immediate transaction serializes concurrent siblings and their continuations.
 pub fn remaining(tx: &Transaction<'_>, task: i64, team: &Team) -> Result<i64, Error> {
-    Ok(tx.query_row(
+    let local: i64 = tx.query_row(
         "WITH tree AS (SELECT coalesce(root,id) AS id FROM jobs WHERE id=?1)
          SELECT min(r.max_runs,?2)-sum(t.generation + (t.state IN ('queued','waiting','blocked') OR
          (t.state='running' AND EXISTS(SELECT 1 FROM runs a WHERE a.task=t.id AND a.generation=t.generation AND a.resume_reserved))))
         FROM tree JOIN jobs r ON r.id=tree.id JOIN jobs t ON t.id=r.id OR t.root=r.id",
         params![task, team.max_runs],
         |r| r.get(0),
-    )?)
+    )?;
+    Ok(local.min(crate::cycle::remaining(tx, task)?.unwrap_or(local)))
 }
 
 // A caller can use its own reserved continuation but siblings cannot spend it.

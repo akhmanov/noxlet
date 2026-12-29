@@ -177,6 +177,158 @@ impl Ui {
             self.line(0, "", s);
         }
     }
+
+    pub fn recovery(&self, v: &Value) {
+        for (key, label) in [
+            ("failure_class", "Failure class"),
+            ("effects", "Effects"),
+            ("replaces", "Replaces"),
+            ("replacement", "Replacement"),
+        ] {
+            if let Some(value) = v[key].as_str() {
+                self.field(label, value);
+            }
+        }
+    }
+
+    pub fn cycle(&self, v: &Value) {
+        if let Some(items) = v.get("reports").or_else(|| v.get("series")) {
+            if rows(items).is_empty() {
+                self.hint("No entries.");
+            }
+            for item in rows(items) {
+                self.cycle(item);
+            }
+            return;
+        }
+        if let Some(seq) = v["sequence"].as_i64() {
+            self.heading(&format!(
+                "Report {seq} · {} · {} UTC (Unix)",
+                text(&v["kind"]),
+                v["at"]
+            ));
+        }
+        self.heading(&format!(
+            "{} · {} · {}",
+            text(&v["id"]),
+            v["state"].as_str().unwrap_or("accepted"),
+            text(&v["thread"])
+        ));
+        if let Some(title) = v["objective"].as_str() {
+            self.field("Objective", title);
+        }
+        if let Some(root) = v["root"].as_str() {
+            self.field("First root", root);
+        }
+        if let Some(root) = v["current_root"].as_str() {
+            self.field(
+                "Current",
+                &format!(
+                    "{} · {root} · {}",
+                    v["ordinal"],
+                    who(text(&v["coordinator"]))
+                ),
+            );
+            self.field(
+                "Launches",
+                &format!(
+                    "{} charged · {} acknowledged · {} reserved · {} remaining",
+                    v["charged"], v["acknowledged"], v["reserved"], v["remaining"]
+                ),
+            );
+        }
+        self.field(
+            "Grant",
+            &format!(
+                "{} launches · expires at {} (Unix UTC)",
+                v["max_runs"], v["expires_at"]
+            ),
+        );
+        for (key, label) in [
+            ("reason", "Hold"),
+            ("summary", "Latest outcome"),
+            ("next", "Disposition"),
+        ] {
+            if let Some(s) = v[key].as_str() {
+                self.field(label, s);
+            }
+        }
+        if let Some(ms) = v["worker_ms"].as_i64() {
+            self.field(
+                "Worker time",
+                &format!("{ms} ms · {} measured", v["measured"]),
+            );
+        }
+        if let Some(t) = v["due"].as_i64() {
+            self.field("Earliest next", &format!("{t} (Unix UTC)"));
+        }
+        if let Some(t) = v["next_report_at"].as_i64() {
+            self.field("Next report", &format!("{t} (Unix UTC)"));
+        }
+        if v["report_overdue"] == true {
+            self.hint("Report overdue; catch-up requires supervision.");
+        }
+        if v["draining"] == true {
+            self.hint("Waiting for admitted work or reconciliation before the final report.");
+        }
+        for item in rows(&v["cycles"]) {
+            self.line(
+                2,
+                "",
+                &format!(
+                    "{} · {} · {} · {}",
+                    item["ordinal"],
+                    text(&item["root"]),
+                    text(&item["state"]),
+                    text(&item["title"])
+                ),
+            );
+        }
+        for j in rows(&v["unsettled"]) {
+            self.line(
+                2,
+                "",
+                &format!("{} · {}", text(&j["job"]), text(&j["state"])),
+            );
+            if v["state"] == "recovering"
+                && let Some(manager) = j["manager"].as_str()
+            {
+                self.hint(&format!(
+                    "Recovery belongs to {manager}; keep the supervisor running."
+                ));
+            }
+            if let Some(class) = j["failure_class"].as_str() {
+                self.line(
+                    4,
+                    "",
+                    &format!(
+                        "{class} · {} · effects: {}",
+                        text(&j["error"]),
+                        text(&j["effects"])
+                    ),
+                );
+            }
+        }
+        if v["operator_required"] == true {
+            self.hint("Operator attention required. Inspect affected work before retrying.");
+        }
+        for d in rows(&v["pending_decisions"]) {
+            self.hint(&format!("Inspect: noxlet decision show {}", text(d)));
+        }
+        for item in rows(&v["resolved"]) {
+            self.line(
+                2,
+                "",
+                &format!(
+                    "{} #{} replaced by {} · {}",
+                    text(&item["task"]),
+                    item["generation"],
+                    text(&item["replacement"]),
+                    text(&item["record"])
+                ),
+            );
+        }
+    }
     pub fn initialized(&self, project: &Project) {
         self.receipt(&format!("Project ready · {}", project.root.display()));
         if self.verbose {
@@ -425,7 +577,14 @@ impl Ui {
         if m["permissions"]["inspect_project"] == true {
             self.field("Inspection", "project-wide");
         }
-        for (key, label) in [("delegate", "Delegate"), ("communicate", "Communicate")] {
+        if let Some(contract) = m["recovery"].as_str() {
+            self.field("Recovery contract", contract);
+        }
+        for (key, label) in [
+            ("delegate", "Delegate"),
+            ("recover", "Recover"),
+            ("communicate", "Communicate"),
+        ] {
             let names = people(&m["permissions"][key]);
             self.field(label, if names.is_empty() { "none" } else { &names });
         }
@@ -1044,6 +1203,19 @@ impl Ui {
                 },
             );
         }
+        for item in rows(&s["cycles"]) {
+            self.line(
+                0,
+                ACCENT,
+                &format!(
+                    "{} · {} · {} · noxlet cycle show {}",
+                    text(&item["id"]),
+                    text(&item["state"]),
+                    text(&item["root"]),
+                    text(&item["id"])
+                ),
+            );
+        }
         let queued = rows(&s["queued_deliveries"]);
         if self.verbose && !queued.is_empty() {
             self.heading("Queued deliveries");
@@ -1185,15 +1357,21 @@ impl Ui {
             return;
         }
         if !attention.is_empty() && self.tty {
-            self.heading("Needs your attention");
+            self.heading("Exceptions and unfinished work");
         }
         for item in attention {
             let generation = item["generation"]
                 .as_i64()
                 .map_or_else(String::new, |g| format!(" #{g}"));
-            let reason = item["error"]
+            let mut reason = item["error"]
                 .as_str()
                 .map_or_else(String::new, |e| format!(" ({e})"));
+            if let Some(record) = item["resolution"].as_str() {
+                reason.push_str(&format!(
+                    " · resolved by {} ({record})",
+                    text(&item["replacement"])
+                ));
+            }
             self.line(
                 0,
                 WARN,

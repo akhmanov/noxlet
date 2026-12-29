@@ -50,7 +50,7 @@ Inspection does not initialize project state. The first accepted task, message, 
 
 The verbose status queued inventory lists `xN`, `thN`, `mN` and `@recipient` in numeric delivery ID order and is omitted when empty. Current failed delivery rows append the source thread (`thN`) and original message (`mN`) to the existing diagnostic. Both use the same snapshot as the counts and appear only in human operator `status --verbose`, without message content. Queued describes current state; it does not indicate dispatch order, eligibility or authorization to start work.
 
-`NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. The development schema is 18. Keep schema 16 and 17 queues with their original binaries for rollback. Repeating `init` preserves current state and configuration. Stop older supervisors with their original binary before editing configuration and use a fresh `NOXLET_HOME` for a new queue. No schema conversion or automatic reset is available. Replace `agents` with `team`, `--agent` with `--to` and `max_workers` with `limits.concurrency`.
+`NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. The development schema is 19. Keep older queues (including schema 18) with their original binaries for rollback. Repeating `init` preserves current state and configuration. Stop older supervisors with their original binary before editing configuration and use a fresh `NOXLET_HOME` for a new queue. No schema conversion or automatic reset is available. Replace `agents` with `team`, `--agent` with `--to` and `max_workers` with `limits.concurrency`.
 
 Titles and answers must be nonempty single lines without control characters. `decision discuss d1 "Comment"` adds context without answering. Only the explicit answer reaches the worker. A changed instruction requires fresh guidance; `decision show` retains previous answers and identifies the requester. A competing or stale answer fails with `decision_conflict`.
 
@@ -183,6 +183,38 @@ EOF
 
 Only recipients allowed at both intake and supervisor startup are eligible. Restart to reload permissions. `max_runs_per_task` (1–1000, default 20) includes direct work, retries, children and resumptions for the whole root request. A wait reserves a call for the parent. `max_delegation_depth` (0–32, default 5) counts edges from the root. Zero disables delegation. Cycles, missing permission and insufficient budgets fail visibly.
 
+### Delegated recovery
+
+Grant recovery to named delegation targets. `recover` must be a subset of `delegate`. For example:
+
+```yaml
+team:
+  lead:
+    instructions: Coordinate independent checks.
+    tools: project
+    permissions: {delegate: [analyst, reviewer, writer], recover: [analyst, reviewer]}
+  analyst: {instructions: Check the supplied text., tools: none}
+  reviewer: {instructions: Review the frozen revision without edits., tools: project, recovery: review, session: fresh}
+  writer: {instructions: Implement the requested change., tools: project}
+```
+
+One failed child gets **one** autonomous retry or replacement, charged against normal limits. `whoami` lists eligible recipients in `recover`. The parent needs the grant both when assigned and at supervisor startup. Project workers additionally require `recovery: review` on the worker definition. This is a trusted read-only role contract, not filesystem isolation. Never declare it for a writer. Use fresh or per-task sessions for independent checks.
+
+- An isolated OpenCode `error` frame with numeric status 408, 502, 503 or 504 on the first attempt of an authorized `tools: none` child can queue a single automatic retry. The parent stays blocked. Partial streams, timeouts, ordinary provider errors, rate limits and project work never trigger this retry.
+- After a failed check, inspect `task show ID` for `generation`, `failure_class`, `effects`, `replacement` or `replaces`, and `resolution` when accepted. A failed implementation, a blocking review verdict, missing authority, uncertain effects or exhausted capacity are not reasons to rerun the same check. Use `fail --kind implementation REASON` for an implementation failure, `fail --kind uncertain REASON` for unknown effects, or `fail REASON` for execution failure. Uncertainty requires stopped reconciliation even if the worker exits badly.
+- A direct parent may create a linked check for the same recipient. It reserves the return; `yield` is separate. Supply the actual frozen revision in the brief, optionally with `--body-file` or `--body-stdin`. A new ordinary task to that recipient is refused while the same parent has an unresolved failed assignment. Replay the original key on a lost receipt.
+
+```sh
+"$NOXLET_BIN" task show t2
+"$NOXLET_BIN" task replace t2 --generation 1 --key review-again 'Review frozen revision abc123 read-only'
+"$NOXLET_BIN" yield --after t3
+# On return, inspect the evidence and verify revision and scope before accepting:
+"$NOXLET_BIN" task show t3
+"$NOXLET_BIN" task accept t2 --generation 1 --replacement t3 --key verified --reason 'Verified independent review of abc123'
+```
+
+Acceptance records a decision. A `done` replacement alone does not settle the failure. The parent judges equivalence; the CLI checks the link, generation, ownership, grant and successful execution. A failed replacement cannot itself be replaced. Use operator inspection for unresolved failures and before repeating project writes.
+
 ## Conversations
 
 `ask` waits up to five minutes for one member's answer. If the supervisor is stopped, the question stays queued and the receipt tells you how to continue:
@@ -244,6 +276,43 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
 Operator `task show ID` lists direct `--after` task IDs in numeric order on the `Prerequisites` line, including after completion or supervisor shutdown. The line is omitted when no prerequisites were declared; `--json` always includes a `prerequisites` array. `Blocked by` (`blocked_by` in JSON) separately shows current blockers, including waits. A prerequisite ID identifies the declared task, not a result revision or proof it was read.
 
 `log` returns a finite event snapshot. `log -f` follows new events. Filter with `--thread th1`, `--member editor` (including addressed messages) or `--task t1` (including task notes and decision discussions). No message body or decision rationale appears in the log.
+
+## Bounded cycles
+
+Use a series when the next assignment depends on the team's judgment. For fixed repetition use `task --every-minutes`. Choose a configured coordinator with project tools and grant trusted execution separately. Example for an authorized team with `lead`:
+
+```sh
+noxlet cycle create --key week-01 --to lead --for-hours 168 --max-runs 120 \
+  --report-every-hours 24 --body-file objective.md 'Improve recovery'
+noxlet cycle list
+noxlet start --trace
+noxlet cycle show c1 --json
+noxlet cycle report c1 --after 0
+```
+
+Creation queues the first root and starts the clock, even while stopped. Repeat the same key and inputs to recover its receipt. Changed parameters conflict. Use exactly one positive reporting interval, in hours or `--report-every-minutes N`. `cycle show` reads current state and the root chain. `cycle report` reads stored snapshots in series sequence order; continue after the last processed sequence. Reports are local and require no model. While running, the supervisor records periodic, hold and final snapshots even when slots are full. Restart coalesces missed intervals. Timestamps are Unix seconds in UTC.
+
+`cycle pause c1` blocks new admissions, `cycle resume c1` reopens a paused grant and `cycle cancel c1` closes it permanently. No control resets the deadline or charges. Expiry and cancellation freeze queued work and let already admitted attempts drain. Use project `stop` to interrupt running workers. After a clock regression inspect the clock before resuming. `held` explains a barrier to progression: inspect decisions, provider backoff or affected jobs. Resolve uncertainty with stopped reconciliation before considering a retry. A failed descendant needs recovery even if its parent finished. If safe recovery cannot fit, cancel rather than repeating an uncertain effect.
+
+`recovering` with reason `manager_recovery` identifies a returning parent in `unsettled[].manager`. Let it work. `status --json` lists the state, reason and `operator_required` under `cycles`; `cycle show` and stored reports include affected jobs and pending decisions. `operator_required: true` means inspect the external blocker, not stop all workers. A hold blocks the next root but does not stop work already admitted or the coordinator's reserved return. If a later child has independently replaced a failed task, inspect both results and the exact revision. While stopped, the operator can record that disposition explicitly:
+
+```sh
+noxlet cycle resolve c1 t17 --generation 2 --replacement t18 --reason 'Same revision reviewed independently'
+```
+
+Only a failed child at that generation and a later successful task under the same parent and member qualify. The operator judges equivalence. The failed attempt stays failed in `report`; the recorded replacement clears only its settlement barrier, prevents retry of that child and does not restore launch credit. It cannot resolve an uncertain process, a delivery or a failed root.
+
+Each positive generation is charged at claim, including retries, resumptions, deliveries and failed starts. Acknowledged launches are counted separately. Pending jobs, promised returns and a scheduled successor reserve capacity. Zero free launches does not take away existing reservations. Per-root limits also apply. Only the operator can create a new grant. No automatic integration or publication; trusted project tools still run as the local user.
+
+On a live coordinator root use the member CLI. After verifying the current outcome, stage **one** choice, then exit successfully:
+
+```sh
+"$NOXLET_BIN" cycle next --key follow-up --summary 'Verified first outcome' 'Check a second case'
+"$NOXLET_BIN" cycle defer --key later --summary 'Awaiting observations' --after-minutes 30 'Review new evidence'
+"$NOXLET_BIN" cycle finish --key done 'Both cases verified'
+```
+
+These are alternatives. `next` accepts a body file or stdin and optional `--after-minutes N` to delay admission. `defer` schedules one review, not a recurring timer. `--summary-file` or `--summary-stdin` can replace `--summary` (8,192 UTF-8 bytes); use only one stdin source. A plain successful answer ends the series. Use `yield` for intermediate work. A successor requires a valid exit and success of the entire preceding tree. It receives the original objective, previous summary, deadline and remaining allowance on the same thread. Member `status` exposes `budget.series`; `unreserved_runs` reflects the tighter limit.
 
 ## Reading a report
 
@@ -363,7 +432,7 @@ noxlet doctor --json
 
 Trust is scoped to the canonical project root. Project configuration cannot opt into execution. The worker runs as your user, with a fixed PATH and `HOME` set to the isolated worker home. This is trusted local execution, not a sandbox. Keep task titles, answers and evidence free of secrets.
 
-Startup probes `--version` and `run --help` for OpenCode v2 with `--standalone`, `--model` and `--format json`. A fresh process receives the instruction and applicable question/answer pairs. A valid final result and successful process exit are both required. Defaults: one worker, up to three additional question rounds per task, five minutes per run, 1 MiB of JSON output. Raw output and stderr are not written to the event history. `status --json` includes the `adapters` map of executables and versions, fallback route, `profile`, `blocked_route` and `retry_at` (Unix seconds). Explicit exhaustion of a selected model route suspends project admission across restarts. A numeric `Retry-After` delay in an adapter error header reopens admission automatically at the deadline, rounded up. An early `resume` fails with `provider_backoff`. If the deadline is unknown, check capacity before `resume`. No failed task is automatically retried and no model is switched.
+Startup probes `--version` and `run --help` for OpenCode v2 with `--standalone`, `--model` and `--format json`. A fresh process receives the instruction and applicable question/answer pairs. A valid final result and successful process exit are both required. Defaults: one worker, up to three additional question rounds per task, five minutes per run, 1 MiB of JSON output. Raw output and stderr are not written to the event history. `status --json` includes the `adapters` map of executables and versions, fallback route, `profile`, `blocked_route` and `retry_at` (Unix seconds). Explicit exhaustion of a selected model route suspends project admission across restarts. A numeric `Retry-After` delay in an adapter error header reopens admission automatically at the deadline, rounded up. An early `resume` fails with `provider_backoff`. If the deadline is unknown, check capacity before `resume`. Exhaustion never triggers a retry or model switch. See [delegated recovery](#delegated-recovery) for eligible transient errors.
 
 `stop` closes admission, allows one second for completion, then interrupts owned workers. An unconfirmed exit or lost supervisor holds project admission for [reconciliation](#retry-and-reconciliation). A clean restart resumes admission, including after a pause.
 

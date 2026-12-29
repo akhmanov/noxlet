@@ -1,0 +1,418 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 77f2dd3..a564a29 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -219,6 +219,8 @@ Use returned IDs. A task gets its own thread unless `--thread` attaches it to an
+ 
+ `thread show` lists recipients from recorded deliveries (`m2 operator -> author, editor: Suggest a title.`), even after completion or subscription changes. Replies identify the original post (`m5 editor [reply to m2]: Try a shorter title.`). Context with no deliveries has no recipient label. Non-completed deliveries still appear below the messages with their ID, member, state and any error. Use `thread show --json` for the structured snapshot, including `reply_to` and delivery records.
+ 
++For operators, `thread show th1 --verbose` adds `[task tN]` to posts with a recorded task target. The label identifies the original target of that post. It says nothing about the current revision, delivery, receipt, use or approval.
++
+ `--with` lists participants, not wakeups. `thread subscribe th1 editor` opts a member into operator message events in that thread. Explicit recipients and subscribers are deduplicated. A plain thread post wakes subscribers only. `thread unsubscribe th1 editor` revokes pending subscription-only admission. Questions, task notes, member messages and replies do not broadcast. Thread history is shared context; use separate threads for separate audiences. The last 16 matching messages (up to 32 KiB) and up to four current decision records are available independently of native sessions. `--key` on `send` or `ask` makes identical client submissions replay-safe across restarts. Reusing the key for a different request fails with `message_conflict`.
+ 
+ Inside an authorized member task, `"$NOXLET_BIN" ask --to editor --no-wait "Check this claim"` returns a question receipt immediately. Member `wait m1` is a nonblocking snapshot of an owned question; use `yield --after m1` and end the turn to wait without occupying a slot. `send --to editor "Update"` does not require waiting. A message recipient returns a plain reply and cannot fan out work.
+@@ -239,6 +241,8 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
+ 
+ `decision` lists pending operator questions (`dN`); `decision list` returns recorded choices (`rN`). A record can belong to a task, thread or project. A choice recorded in a reply identifies its delivery (`xN`). Replacements inherit their source and preserve the original. Members record choices with `decision add` and can supersede their own current records in the same thread. `decision request "Which scope?" --option alpha --option beta --recommendation alpha` stages a human question and ends the turn. Approval views name the assignee; a human answer receipt points to the task and any parent without claiming completion. Records and comments never grant permission. `--require-approval` blocks launch until an explicit `approve` for that revision; `reject` is terminal. Without the flag, asking first is a team instruction. New questions still wait for an operator answer.
+ 
++When you remember a choice but not its assignment, use the unfiltered operator `decision list --verbose`. Its Task column shows each record's own historical task ID; a dash or omitted Task field means no task was recorded. Use `task show ID` for the assignment's current state.
++
+ `--after t1,t2` accepts up to eight distinct earlier tasks. Only successful prerequisites release the assignment and supply results. `task --every-minutes 30 "Check updates"` queues the first task immediately and repeats the assignment on the same thread while supervision runs. A new cycle waits for success and the next due time. `task unschedule t1` cancels future cycles by original ID. Repetition cannot be combined with prerequisites or pre-approval.
+ 
+ Operator `task show ID` lists direct `--after` task IDs in numeric order on the `Prerequisites` line, including after completion or supervisor shutdown. The line is omitted when no prerequisites were declared; `--json` always includes a `prerequisites` array. `Blocked by` (`blocked_by` in JSON) separately shows current blockers, including waits. A prerequisite ID identifies the declared task, not a result revision or proof it was read.
+diff --git a/src/cli.rs b/src/cli.rs
+index 3bc0ca2..93808a6 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -687,7 +687,9 @@ impl Cli {
+                 let value = match action {
+                     None => conversation::new_thread(&project, title.as_deref().unwrap(), with)?,
+                     Some(ThreadAction::List) => conversation::list(&store::reader(&project)?)?,
+-                    Some(ThreadAction::Show { id }) => conversation::show(&project, id)?,
++                    Some(ThreadAction::Show { id }) => {
++                        conversation::show(&project, id, !self.json && self.verbose)?
++                    }
+                     Some(ThreadAction::Subscribe { id, member }) => {
+                         conversation::subscribe(&project, id, member, true)?
+                     }
+@@ -848,7 +850,7 @@ impl Cli {
+                     if self.json {
+                         println!("{}", json!({"records":records}));
+                     } else {
+-                        ui.records(&records);
++                        ui.records(&records, task.is_none());
+                     }
+                 }
+                 Some(Decision::Discuss { id, comment }) => {
+diff --git a/src/conversation.rs b/src/conversation.rs
+index 95775f8..6118504 100644
+--- a/src/conversation.rs
++++ b/src/conversation.rs
+@@ -70,7 +70,7 @@ pub fn list(db: &Connection) -> Result<Value, Error> {
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+     Ok(json!({"threads":rows}))
+ }
+-pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
++pub fn show(project: &Project, id: &str, include_task_scope: bool) -> Result<Value, Error> {
+     let mut conn = store::reader(project)?;
+     let db = conn.transaction()?;
+     let owner = db.query_row("SELECT owner FROM supervisor", [], |r| r.get(0))?;
+@@ -86,10 +86,18 @@ pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
+             Ok(json!({"member":r.get::<_,String>(0)?,"subscribed":r.get::<_,bool>(1)?}))
+         })?
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+-    let mut s =
+-        db.prepare("SELECT id,sender,kind,body,reply_to FROM posts WHERE thread=?1 ORDER BY id")?;
++    let mut s = db.prepare(
++        "SELECT id,sender,kind,body,reply_to,CASE WHEN ?2 THEN scope END
++         FROM posts WHERE thread=?1 ORDER BY id",
++    )?;
+     let messages = s
+-        .query_map([thread], read_message)?
++        .query_map(params![thread, include_task_scope], |r| {
++            let mut message = read_message(r)?;
++            if let Some(task) = r.get::<_, Option<i64>>(5)? {
++                message["task_scope"] = json!(format!("t{task}"));
++            }
++            Ok(message)
++        })?
+         .collect::<rusqlite::Result<Vec<_>>>()?;
+     let mut s=db.prepare("SELECT id,delivery,member,state,error,generation FROM jobs WHERE thread=?1 AND delivery IS NOT NULL ORDER BY id")?;
+     let deliveries=s.query_map([thread],|r|{
+diff --git a/src/ui.rs b/src/ui.rs
+index a6e5351..b2564e7 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -716,7 +716,7 @@ impl Ui {
+             self.table(["ID", "Status", "Member", "Title"], children);
+         }
+         if !records.is_empty() {
+-            self.records(records);
++            self.records(records, false);
+         }
+         for d in pending.iter().filter(|d| d["task_id"] == t.id) {
+             let mut question = d.clone();
+@@ -899,6 +899,9 @@ impl Ui {
+                 let reply = m["reply_to"]
+                     .as_str()
+                     .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
++                let task = m["task_scope"]
++                    .as_str()
++                    .map_or_else(String::new, |id| format!(" [task {id}]"));
+                 let addressed = targets.get(id).map_or_else(String::new, |names| {
+                     format!(
+                         " {} {}",
+@@ -910,7 +913,7 @@ impl Ui {
+                     self.line(
+                         0,
+                         ACCENT,
+-                        &format!("{}{addressed} · {id}{reply}", who(sender)),
++                        &format!("{}{addressed} · {id}{reply}{task}", who(sender)),
+                     );
+                     self.line(0, "", text(&m["text"]));
+                     println!();
+@@ -918,7 +921,10 @@ impl Ui {
+                     self.line(
+                         0,
+                         "",
+-                        &format!("{id} {sender}{reply}{addressed}: {}", text(&m["text"])),
++                        &format!(
++                            "{id} {sender}{reply}{task}{addressed}: {}",
++                            text(&m["text"])
++                        ),
+                     );
+                 }
+             }
+@@ -947,28 +953,40 @@ impl Ui {
+         }
+     }
+ 
+-    pub fn records(&self, records: &[Value]) {
++    pub fn records(&self, records: &[Value], inventory: bool) {
+         if records.is_empty() {
+             self.hint("No records.");
+             return;
+         }
+         self.heading(&format!("Decisions · {}", records.len()));
+-        self.table(
+-            ["ID", "Author", "Choice"],
+-            records
+-                .iter()
+-                .map(|r| {
+-                    let mut title = text(&r["title"]).to_owned();
+-                    if let Some(id) = r["superseded_by"].as_str() {
+-                        title += &format!("  (superseded by {id})");
+-                    }
+-                    if self.verbose {
+-                        title += &format!(" · {}", text(&r["reason"]));
+-                    }
+-                    [text(&r["id"]).into(), who(text(&r["author"])), title]
+-                })
+-                .collect(),
+-        );
++        let rows = records.iter().map(|r| {
++            let mut title = text(&r["title"]).to_owned();
++            if let Some(id) = r["superseded_by"].as_str() {
++                title += &format!("  (superseded by {id})");
++            }
++            if self.verbose {
++                title += &format!(" · {}", text(&r["reason"]));
++            }
++            (
++                text(&r["id"]),
++                who(text(&r["author"])),
++                text(&r["task"]),
++                title,
++            )
++        });
++        if inventory && self.verbose {
++            self.table(
++                ["ID", "Author", "Task", "Choice"],
++                rows.map(|(id, author, task, title)| [id.into(), author, task.into(), title])
++                    .collect(),
++            );
++        } else {
++            self.table(
++                ["ID", "Author", "Choice"],
++                rows.map(|(id, author, _, title)| [id.into(), author, title])
++                    .collect(),
++            );
++        }
+     }
+     pub fn record(&self, r: &Value) {
+         self.heading(&format!("{} · {}", text(&r["id"]), text(&r["title"])));
+diff --git a/tests/conversations/mod.rs b/tests/conversations/mod.rs
+index d1e2a01..2419f3e 100644
+--- a/tests/conversations/mod.rs
++++ b/tests/conversations/mod.rs
+@@ -113,12 +113,17 @@ fn report_tracks_launch_bytes_without_repeating_the_current_body() {
+     assert_eq!(old["usage"][0]["cost"], 0.01);
+ }
+ 
+-fn show_thread_text(p: &Project) -> String {
++fn show_thread_text(p: &Project, flags: &[&str]) -> String {
++    show_text(p, &[&["thread", "show", "th1"][..], flags].concat())
++}
++
++fn show_text(p: &Project, args: &[&str]) -> String {
+     let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+         .current_dir(p.0.path())
+         .env_clear()
++        .env("HOME", p.0.path().join("user"))
+         .env("NOXLET_HOME", p.0.path().join("state"))
+-        .args(["thread", "show", "th1"])
++        .args(args)
+         .output()
+         .unwrap();
+     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+@@ -173,6 +178,115 @@ fn repeated_decisions_are_deduplicated_within_one_delivery_only() {
+         "r1",
+     ]);
+     assert_eq!(revised["delivery"], "x1");
++    p.json(&["stop"]);
++    let verbose = show_text(&p, &["decision", "list", "--verbose"]);
++    let tasks = verbose
++        .lines()
++        .filter_map(|line| {
++            let mut cells = line.split_whitespace();
++            matches!(cells.next(), Some("r1" | "r2" | "r3")).then(|| cells.nth(1).unwrap())
++        })
++        .collect::<Vec<_>>();
++    assert_eq!(tasks, ["—", "—", "—"], "{verbose}");
++}
++
++#[test]
++fn verbose_decision_inventory_shows_only_each_records_task() {
++    let p = Project::new();
++    p.json(&["task", "--require-approval", "same"]);
++    p.json(&["task", "--thread", "th1", "--require-approval", "same"]);
++    let choice = ["decision", "add", "Task t9", "--reason", "mentions t1"];
++    for source in [
++        &["--task", "t2"][..],
++        &["--task", "t1"],
++        &["--thread", "th1"],
++        &[],
++    ] {
++        p.json(&[choice.as_slice(), source].concat());
++    }
++    p.json(&[
++        "decision",
++        "add",
++        "Email",
++        "--reason",
++        "Full copy",
++        "--supersedes",
++        "r1",
++    ]);
++
++    let status = p.json(&["status"]);
++    let log = p.json(&["log"]);
++    assert_eq!(status["supervisor"], "stopped");
++    let inventory = show_text(&p, &["decision", "list", "--verbose"]);
++    let lines = |text: &str| {
++        text.lines()
++            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(
++        lines(&inventory),
++        [
++            "Decisions · 5",
++            "ID Author Task Choice",
++            "r1 You t2 Task t9 (superseded by r5) · mentions t1",
++            "r2 You t1 Task t9 · mentions t1",
++            "r3 You — Task t9 · mentions t1",
++            "r4 You — Task t9 · mentions t1",
++            "r5 You t2 Email · Full copy",
++        ]
++    );
++    assert_eq!(
++        lines(&show_text(&p, &["decision", "list"])),
++        [
++            "Decisions · 5",
++            "ID Author Choice",
++            "r1 You Task t9 (superseded by r5)",
++            "r2 You Task t9",
++            "r3 You Task t9",
++            "r4 You Task t9",
++            "r5 You Email"
++        ]
++    );
++    let filtered = [
++        "Decisions · 1",
++        "ID Author Choice",
++        "r2 You Task t9 · mentions t1",
++    ];
++    assert_eq!(
++        lines(&show_text(
++            &p,
++            &["decision", "list", "--task", "t1", "--verbose"]
++        )),
++        filtered
++    );
++    let task = lines(&show_text(&p, &["task", "show", "t1", "--verbose"]));
++    assert!(
++        task.windows(filtered.len())
++            .any(|section| section == filtered),
++        "{task:?}"
++    );
++    let records = p.json(&["decision", "list"]);
++    assert_eq!(p.json(&["decision", "list", "--verbose"]), records);
++    for (record, source) in records["records"].as_array().unwrap().iter().zip([
++        Some("t2"),
++        Some("t1"),
++        None,
++        None,
++        Some("t2"),
++    ]) {
++        assert_eq!(record["task"].as_str(), source);
++        let id = record["id"].as_str().unwrap();
++        assert_eq!(p.json(&["decision", "show", id]), *record);
++        let detail = show_text(&p, &["decision", "show", id]);
++        let task_field = detail.lines().find_map(|line| line.strip_prefix("Task: "));
++        assert_eq!(task_field, source);
++    }
++    assert_eq!(p.json(&["status"]), status);
++    assert_eq!(p.json(&["log"]), log);
++    p.json(&["decision", "answer", "d1", "reject"]);
++    assert_eq!(p.json(&["task", "show", "t1"])["state"], "rejected");
++    assert_eq!(show_text(&p, &["decision", "list", "--verbose"]), inventory);
++    assert!(!p.0.path().join("calls").exists());
+ }
+ 
+ #[test]
+@@ -345,6 +459,67 @@ fn task_notes_do_not_cross_into_a_sibling_with_the_same_title() {
+     assert_eq!(calls.matches("only for the first task").count(), 1);
+ }
+ 
++#[test]
++fn verbose_thread_shows_only_recorded_task_targets() {
++    for (first, second) in [("t1", "t2"), ("t2", "t1")] {
++        let p = Project::new();
++        p.json(&["task", "same"]);
++        p.json(&["task", "--thread", "th1", "same"]);
++        p.json(&["send", "--task", first, "Correction"]);
++        p.json(&["send", "--thread", "th1", "Ordinary context mentions t1"]);
++        p.json(&["send", "--task", second, "Correction"]);
++        p.json(&["ask", "--task", first, "--to", "kim", "Confirm?"]);
++        // Model a historical reply without running any jobs in this inspection test.
++        p.db()
++            .execute(
++                "INSERT INTO posts(thread,sender,kind,body,reply_to,origin,generation)
++                 VALUES(1,'kim','reply','Confirmed',4,3,1)",
++                [],
++            )
++            .unwrap();
++
++        let status = p.json(&["status"]);
++        let log = p.json(&["log"]);
++        let history = p.json(&["thread", "show", "th1"]);
++        assert_eq!(status["supervisor"], "stopped");
++        assert_eq!(history["deliveries"].as_array().unwrap().len(), 1);
++        assert_eq!(p.json(&["thread", "show", "th1", "--verbose"]), history);
++        for message in history["messages"].as_array().unwrap() {
++            assert_eq!(message.as_object().unwrap().len(), 5);
++        }
++        let plain = show_thread_text(&p, &[]);
++        assert_eq!(
++            plain.lines().skip(1).take(5).collect::<Vec<_>>(),
++            [
++                "m1 operator: Correction",
++                "m2 operator: Ordinary context mentions t1",
++                "m3 operator: Correction",
++                "m4 operator -> kim: Confirm?",
++                "m5 kim [reply to m4]: Confirmed",
++            ]
++        );
++        let verbose = show_thread_text(&p, &["--verbose"]);
++        assert_eq!(
++            verbose
++                .lines()
++                .filter(|line| line.starts_with('m'))
++                .collect::<Vec<_>>(),
++            [
++                format!("m1 operator [task {first}]: Correction"),
++                "m2 operator: Ordinary context mentions t1".into(),
++                format!("m3 operator [task {second}]: Correction"),
++                format!("m4 operator [task {first}] -> kim: Confirm?"),
++                "m5 kim [reply to m4]: Confirmed".into(),
++            ]
++        );
++        assert_eq!(show_thread_text(&p, &["--verbose"]), verbose);
++        assert_eq!(p.json(&["thread", "show", "th1"]), history);
++        assert_eq!(p.json(&["status"]), status);
++        assert_eq!(p.json(&["log"]), log);
++        assert!(!p.0.path().join("calls").exists());
++    }
++}
++
+ #[test]
+ fn a_member_named_lead_is_ordinary_and_short_messages_work() {
+     let p = Project::new();
+@@ -641,7 +816,7 @@ fn thread_delivery_failures_do_not_look_like_task_success() {
+         }])
+     );
+     assert_eq!(
+-        show_thread_text(&p),
++        show_thread_text(&p, &[]),
+         "th1 · General\nm1 operator -> sam: BAD_EXIT\nx1 sam: failed worker_exit\n"
+     );
+     let log = p.json(&["log", "--task", "t1"]);
+@@ -735,7 +910,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
+     assert_eq!(event["recipients"], serde_json::json!(["kim"]));
+     let q = p.json(&["ask", "--thread", "th1", "--to", "sam", "What is ready?"]);
+     assert_eq!(p.json(&["task", "list"])["tasks"], serde_json::json!([]));
+-    let queued = show_thread_text(&p);
++    let queued = show_thread_text(&p, &[]);
+     p.json(&["start"]);
+     let h = p.until(&["thread", "show", "th1"], |h| {
+         h["messages"].as_array().unwrap().len() == 8
+@@ -779,7 +954,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
+         serde_json::json!([])
+     );
+     assert_eq!(
+-        show_thread_text(&p),
++        show_thread_text(&p, &[]),
+         concat!(
+             "th1 · Planning\n",
+             "m1 operator: shared context\n",

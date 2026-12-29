@@ -9,6 +9,24 @@ use serde_json::{Value, json};
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", deny_unknown_fields)]
 pub enum Request {
+    Replace {
+        id: String,
+        generation: i64,
+        key: String,
+        title: String,
+        body: Option<String>,
+    },
+    Accept {
+        id: String,
+        generation: i64,
+        key: String,
+        replacement: String,
+        reason: String,
+    },
+    Cycle {
+        key: String,
+        choice: crate::cycle::Choice,
+    },
     Identity,
     Team,
     Help,
@@ -58,7 +76,18 @@ pub enum Request {
     },
     Fail {
         reason: String,
+        #[serde(default)]
+        kind: FailureKind,
     },
+}
+
+#[derive(Clone, Copy, Default, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FailureKind {
+    #[default]
+    Execution,
+    Implementation,
+    Uncertain,
 }
 
 pub const RESULT_LIMIT: usize = 32768;
@@ -127,6 +156,7 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
         channel::contacts(team, c)
     };
     let remaining = channel::remaining(tx, c.task, team)?;
+    let recover = crate::recovery::recipients(team, c);
     let current = format!("{}{}", if c.delivery.is_some() { "x" } else { "t" }, c.task);
     let thread = format!("th{}", c.thread);
     let root_id: String = tx.query_row(
@@ -140,6 +170,10 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
         |r| r.get(0),
     )?;
     let mut budget = json!({"root":root_id,"max_runs_per_task":max,"unreserved_runs":remaining,"provider_quota":null,"operator_allowance":null});
+    let series = crate::cycle::budget(tx, c.task)?;
+    if let Some(ref info) = series {
+        budget["series"] = info.clone();
+    }
     match &req {
         Request::Identity | Request::Team | Request::Help => {
             let mut operations = vec![
@@ -158,9 +192,15 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
                 "fail",
             ];
             if !c.synthesis && c.delivery.is_none() {
+                if series.is_some() && root == c.task {
+                    operations.extend(["cycle next", "cycle defer", "cycle finish"]);
+                }
                 operations.extend(["yield", "decision request"]);
                 if !delegate.is_empty() {
                     operations.push("task");
+                }
+                if !recover.is_empty() {
+                    operations.extend(["task replace", "task accept"]);
                 }
                 if !communicate.is_empty() {
                     operations.extend(["send", "ask"]);
@@ -179,7 +219,7 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
                 })
                 .collect::<Vec<_>>();
             return Ok(
-                json!({"role":"member","member":c.assignment.name,"members":members,"thread":thread,
+                json!({"role":"member","member":c.assignment.name,"members":members,"thread":thread,"recover":recover,
                 "job":current,"task":c.delivery.is_none().then_some(current.clone()),"delegate":delegate,
                 "communicate":communicate,"operations":operations,"inspect_project":all,"budget":budget}),
             );
@@ -227,6 +267,7 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
             for t in tasks {
                 let mut row = json!({"id":t.id,"title":t.title,"member":t.member,"state":t.state,"generation":t.generation,"parent":t.parent,"blocked_by":t.blocked_by,"thread":t.thread,"error":t.error});
                 if id.is_some() {
+                    crate::recovery::describe(tx, &mut row)?;
                     row["body"] = json!(t.body);
                     row["evidence"] = json!(t.evidence);
                     return Ok(row);
@@ -268,6 +309,13 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
         check_text("key", key, 128, false)?;
     }
     let key = explicit
+        .map(|key| {
+            if matches!(req, Request::Cycle { .. }) {
+                format!("{}:{key}", c.generation)
+            } else {
+                key.to_string()
+            }
+        })
         .map(|k| format!("key:{k}"))
         .unwrap_or_else(|| format!("{}:{fingerprint}", c.generation));
     if matches!(&req,Request::Task{to,..} if !delegate.contains(to))
@@ -280,6 +328,18 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
     }
     if c.synthesis && !matches!(req, Request::Complete { .. } | Request::Fail { .. }) {
         return Err(denied());
+    }
+    if matches!(
+        req,
+        Request::Task { .. }
+            | Request::Replace { .. }
+            | Request::Accept { .. }
+            | Request::Send { .. }
+            | Request::Cycle { .. }
+            | Request::Yield { .. }
+            | Request::Question { .. }
+    ) {
+        crate::cycle::allow(tx, c.task)?;
     }
     if let Some((hash,reply))=tx.query_row(
         "SELECT fingerprint,response FROM receipts WHERE task=?1 AND revision=?2 AND operation=?3 AND key=?4",
@@ -299,6 +359,20 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
         ));
     }
     let reply = match &req {
+        Request::Replace {
+            id,
+            generation,
+            title,
+            body,
+            ..
+        } => crate::recovery::replace(tx, team, c, id, *generation, title, body.as_deref())?,
+        Request::Accept {
+            id,
+            generation,
+            replacement,
+            reason,
+            ..
+        } => crate::recovery::accept(tx, team, c, id, *generation, replacement, reason)?,
         Request::Task {
             to,
             title,
@@ -306,6 +380,7 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
             wait,
             ..
         } => {
+            crate::recovery::check_new(tx, c.task, to)?;
             let id = channel::delegate(tx, team, c, to, title, body.as_deref(), *wait)?;
             json!({"id":format!("t{id}"),"parent":current,"member":to})
         }
@@ -317,11 +392,12 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
         } => decisions::record_member(tx, c, record, supersedes.as_deref())?,
         _ => {
             let action = match &req {
+                Request::Cycle { choice, .. } => crate::cycle::validate_choice(tx, c, choice)?,
                 Request::Complete { result } => {
                     check_text("result", result, RESULT_LIMIT, true)?;
                     "complete"
                 }
-                Request::Fail { reason } => {
+                Request::Fail { reason, .. } => {
                     check_text("reason", reason, 2048, false)?;
                     "fail"
                 }
@@ -367,7 +443,11 @@ pub fn execute(tx: &Transaction<'_>, team: &Team, c: &Claim, req: Request) -> Re
     };
     if matches!(
         req,
-        Request::Yield { .. }
+        Request::Cycle {
+            choice: crate::cycle::Choice::Next { .. } | crate::cycle::Choice::Defer { .. },
+            ..
+        } | Request::Yield { .. }
+            | Request::Replace { .. }
             | Request::Question { .. }
             | Request::Task { wait: true, .. }
             | Request::Send { ask: true, .. }

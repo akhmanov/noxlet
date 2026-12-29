@@ -6,7 +6,9 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
-| [bound-autonomous-cycles](changes/bound-autonomous-cycles/design.md) | Proposed: coordinator-selected next work, shared launch allowance, expiry and periodic local reports. |
+| [recover-autonomous-execution](changes/recover-autonomous-execution/proposal.md) | Scoped child recovery, bounded retry and actionable escalation. |
+| [show-thread-task-scope](changes/show-thread-task-scope/evidence.md) | L11 first local candidate: identify a task note in a discussion. Awaiting integration. |
+| [show-decision-task-source](changes/show-decision-task-source/evidence.md) | L11 cumulative local candidate: task sources in verbose decision inventory. Awaiting integration. |
 | [show-task-prerequisites](changes/show-task-prerequisites/evidence.md) | L05 integrated: direct prerequisites in operator task detail. Blind user comparison still open. |
 | [distribute-prebuilt-releases](changes/distribute-prebuilt-releases/tasks.md) | Stable installation verification still open. |
 
@@ -17,6 +19,7 @@ The references below identify local checkpoints, not published releases. Follow 
 | Change | Scope |
 | --- | --- |
 | [show-failed-delivery-sources](changes/show-failed-delivery-sources/evidence.md#integration-checkpoint) | L10 integrated: thread and source message for current failed deliveries. |
+| [bound-autonomous-cycles](changes/bound-autonomous-cycles/evidence.md#l11--first-continuous-company-trial) | Shared series limits, coordinator-selected work and periodic reports. Two local outcomes; assisted recovery. |
 | [adopt-independent-handoffs](changes/adopt-independent-handoffs/evidence.md) | Apply L09 to ready pairs and evaluate a traced company cycle. |
 | [observe-agent-execution](changes/observe-agent-execution/evidence.md) | Opt-in execution measurements for operators and authorized members. |
 | [show-queued-deliveries](changes/show-queued-deliveries/evidence.md) | L06 integrated: inventory queued messages across discussions in verbose operator status. |

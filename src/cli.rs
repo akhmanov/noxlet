@@ -28,6 +28,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Authorize, inspect or control a bounded series of coordinator tasks.
+    #[command(subcommand)]
+    Cycle(crate::cycle::Action),
     /// Identify the current operator or member and its effective authority.
     Whoami,
     /// Stage a result and end this turn (member only).
@@ -40,7 +43,11 @@ enum Command {
         file: Option<PathBuf>,
     },
     /// Stage failure and end this turn (member only).
-    Fail { reason: String },
+    Fail {
+        #[arg(long, value_enum, default_value = "execution")]
+        kind: crate::member::FailureKind,
+        reason: String,
+    },
     /// Release the slot on exit until your children or questions finish (member only).
     Yield {
         #[arg(long, value_delimiter = ',', required = true)]
@@ -260,6 +267,31 @@ enum Decision {
 
 #[derive(Subcommand)]
 enum TaskAction {
+    /// Issue one linked replacement for an eligible failed child (member only).
+    Replace {
+        id: String,
+        #[arg(long)]
+        generation: i64,
+        #[arg(long)]
+        key: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body_stdin: bool,
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        title: String,
+    },
+    /// Accept a verified linked replacement (delegating member only).
+    Accept {
+        id: String,
+        #[arg(long)]
+        generation: i64,
+        #[arg(long)]
+        replacement: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// List tasks and what they are waiting for.
     List,
     /// Inspect an assignment, its result or its failure.
@@ -311,9 +343,16 @@ pub fn member_help(identity: &serde_json::Value, args: &[std::ffi::OsString]) {
         let usage = match op {
             "task" => "--to MEMBER [--key KEY] [--reserve] [--body-stdin | --body-file PATH] TITLE",
             "task show" | "thread show" => "ID",
+            "task replace" => "ID --generation N --key KEY [--body-stdin | --body-file PATH] TITLE",
+            "task accept" => "ID --generation N --replacement ID --key KEY --reason TEXT",
             "wait" => "MESSAGE_ID (current snapshot only; yield to release the slot)",
             "decision show" => "RECORD_ID",
             "decision list" => "[--task ID]",
+            "cycle next" => {
+                "--key KEY [--after-minutes N] [--body-stdin | --body-file PATH] --summary TEXT TITLE"
+            }
+            "cycle defer" => "--key KEY --after-minutes N --summary TEXT REASON",
+            "cycle finish" => "--key KEY [--summary TEXT] REASON",
             "report" => {
                 "[--task ID] [--member MEMBER] [--generation N] [--prompts] [--steps] [--commands] [--efficiency]"
             }
@@ -325,7 +364,7 @@ pub fn member_help(identity: &serde_json::Value, args: &[std::ffi::OsString]) {
             "ask" => "--to MEMBER [--key KEY] [--no-wait] TEXT (always asynchronous)",
             "yield" => "--after t2,m3 (end turn)",
             "complete" => "TEXT | --stdin | --file PATH (end turn)",
-            "fail" => "REASON (end turn)",
+            "fail" => "[--kind execution|implementation|uncertain] REASON (end turn)",
             _ => "",
         };
         println!("  noxlet {op} {usage}");
@@ -334,12 +373,16 @@ pub fn member_help(identity: &serde_json::Value, args: &[std::ffi::OsString]) {
         println!("Unavailable to this member.");
     }
     println!(
-        "Use --json for machine-readable errors. Delegate: {} · Communicate: {}",
-        identity["delegate"], identity["communicate"]
+        "Use --json for machine-readable errors. Delegate: {} · Communicate: {} · Recover: {}",
+        identity["delegate"], identity["communicate"], identity["recover"]
     );
 }
 
-fn input(stdin: bool, file: Option<&PathBuf>, field: &str) -> Result<Option<String>, Error> {
+pub(crate) fn input(
+    stdin: bool,
+    file: Option<&PathBuf>,
+    field: &str,
+) -> Result<Option<String>, Error> {
     let reader: Box<dyn Read> = if let Some(path) = file {
         Box::new(std::fs::File::open(path)?)
     } else if stdin {
@@ -367,11 +410,47 @@ fn input(stdin: bool, file: Option<&PathBuf>, field: &str) -> Result<Option<Stri
 impl Cli {
     fn member_request(&self) -> Result<Request, Error> {
         Ok(match &self.command {
+            Command::Cycle(action) => action.request()?,
             Command::Whoami => Request::Identity,
             Command::Team { action: None } => Request::Team,
             Command::Report(options) => Request::Report(options.clone()),
             Command::Status => Request::Status,
             Command::Wait { id } => Request::Answer { id: id.clone() },
+            Command::Task {
+                action:
+                    Some(TaskAction::Replace {
+                        id,
+                        generation,
+                        key,
+                        title,
+                        body_stdin,
+                        body_file,
+                    }),
+                ..
+            } => Request::Replace {
+                id: id.clone(),
+                generation: *generation,
+                key: key.clone(),
+                title: title.clone(),
+                body: input(*body_stdin, body_file.as_ref(), "body")?,
+            },
+            Command::Task {
+                action:
+                    Some(TaskAction::Accept {
+                        id,
+                        generation,
+                        key,
+                        replacement,
+                        reason,
+                    }),
+                ..
+            } => Request::Accept {
+                id: id.clone(),
+                generation: *generation,
+                key: key.clone(),
+                replacement: replacement.clone(),
+                reason: reason.clone(),
+            },
             Command::Task {
                 action: Some(TaskAction::List),
                 ..
@@ -472,7 +551,8 @@ impl Cli {
                     .or_else(|| result.clone())
                     .ok_or_else(denied)?,
             },
-            Command::Fail { reason } => Request::Fail {
+            Command::Fail { reason, kind } => Request::Fail {
+                kind: *kind,
                 reason: reason.clone(),
             },
             _ => return Err(denied()),
@@ -507,6 +587,8 @@ impl Cli {
                 return Ok(());
             }
             Command::Init => Project::init()?,
+            Command::Cycle(crate::cycle::Action::Create { .. }) => Project::discover(true)?,
+            Command::Cycle(_) => Project::discover(false)?,
             Command::Stop
             | Command::Untrust
             | Command::Wait { .. }
@@ -546,6 +628,10 @@ impl Cli {
             }
         };
         match &self.command {
+            Command::Cycle(action) => {
+                let value = action.operator(&project)?;
+                show(&value, &|v| ui.cycle(v));
+            }
             Command::Whoami
             | Command::Complete { .. }
             | Command::Fail { .. }
@@ -724,6 +810,12 @@ impl Cli {
                 action: Some(action),
                 ..
             } => match action {
+                TaskAction::Replace { .. } | TaskAction::Accept { .. } => {
+                    return Err(Error::new(
+                        "member_required",
+                        "Requires the active delegating parent",
+                    ));
+                }
                 TaskAction::List => {
                     let mut tasks = supervisor::backlog(&project)?;
                     if self.json {
@@ -743,8 +835,9 @@ impl Cli {
                         .ok_or_else(|| Error::new("unknown_task", "Unknown task"))?;
                     let db = store::reader(&project)?;
                     let prerequisites = store::prerequisites(&db, id)?;
+                    let mut detail = json!(task);
+                    crate::recovery::describe(&db, &mut detail)?;
                     if self.json {
-                        let mut detail = json!(task);
                         detail["prerequisites"] = json!(prerequisites);
                         println!("{detail}");
                     } else {
@@ -755,6 +848,7 @@ impl Cli {
                             &decisions::records(&db, Some(id), None)?,
                             &decisions::list(&db, None)?,
                         );
+                        ui.recovery(&detail);
                     }
                 }
                 TaskAction::Unschedule { id } => show(&store::unschedule(&project, id)?, &|_| {

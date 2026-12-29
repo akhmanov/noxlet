@@ -416,6 +416,9 @@ fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
     assert_eq!(empty["prerequisites"], serde_json::json!([]));
 }
 
+mod cycles;
+mod recovery;
+
 struct Project(tempfile::TempDir);
 
 impl Project {

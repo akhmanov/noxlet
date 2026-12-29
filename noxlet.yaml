@@ -9,12 +9,13 @@ team:
     permissions: {inspect_project: true, delegate: [cpo, cto, coo], communicate: [cpo, cto, coo]}
   cpo:
     tools: project
-    permissions: {inspect_project: true, delegate: [researcher, ux, onboarding], communicate: [ceo, cto, coo]}
+    permissions: {inspect_project: true, delegate: [researcher, ux, onboarding], recover: [researcher], communicate: [ceo, cto, coo]}
   cto:
     tools: project
     permissions:
       inspect_project: true
       delegate: [architect, developer-1, developer-2, tester, reviewer, release]
+      recover: [reviewer]
       communicate: [ceo, cpo, coo, architect, developer-1, developer-2, tester, reviewer, release]
   coo:
     tools: project
@@ -25,7 +26,7 @@ team:
   developer-1: .noxlet/roles/developer.md
   developer-2: .noxlet/roles/developer.md
   tester: {tools: project}
-  reviewer: {tools: project}
+  reviewer: {tools: project, recovery: review}
   ux: {tools: project}
   onboarding: {tools: project}
   researcher: {}

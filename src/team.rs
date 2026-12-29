@@ -62,9 +62,15 @@ pub enum Tools {
     None,
     Project,
 }
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Recovery {
+    Review,
+}
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Member {
+    recovery: Option<Recovery>,
     permissions: Option<Permissions>,
     skills: Option<skills::Selection>,
     mode: Option<String>,
@@ -214,6 +220,7 @@ fn discover(
                 if let Some(path) = sources.get(name) {
                     let file = markdown(root, Path::new(path))?;
                     m.permissions = m.permissions.take().or(file.permissions);
+                    m.recovery = m.recovery.or(file.recovery);
                     m.skills = m.skills.take().or(file.skills);
                     m.mode = m.mode.take().or(file.mode);
                     m.instructions = m.instructions.take().or(file.instructions);
@@ -240,6 +247,8 @@ struct Limits {
 #[derive(Default, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Permissions {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub recover: BTreeSet<String>,
     pub inspect_project: bool,
     pub delegate: BTreeSet<String>,
     pub communicate: BTreeSet<String>,
@@ -255,6 +264,8 @@ struct Config {
 }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Recovery>,
     pub permissions: Permissions,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skills: skills::Catalog,
@@ -469,6 +480,7 @@ impl Team {
             agent.adapter = member.adapter.unwrap_or(agent.adapter);
             agent.description = member.description;
             agent.permissions = member.permissions.unwrap_or_default();
+            agent.recovery = member.recovery;
             agent.tools = member.tools.unwrap_or(agent.tools);
             if agent.tools == Tools::None && agent.permissions != Permissions::default() {
                 return Err(invalid(&format!(
@@ -520,6 +532,11 @@ impl Team {
             return Err(invalid(&format!("unknown default_member {id}")));
         }
         for (id, a) in &agents {
+            if !a.permissions.recover.is_subset(&a.permissions.delegate) {
+                return Err(invalid(&format!(
+                    "Recovery requires delegation permission for {id}"
+                )));
+            }
             for other in a.permissions.delegate.union(&a.permissions.communicate) {
                 if other == id || !agents.contains_key(other) {
                     return Err(invalid(&format!(

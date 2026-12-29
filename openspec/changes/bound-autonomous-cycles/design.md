@@ -1,4 +1,4 @@
-# Bounded autonomous cycles · proposed architecture
+# Bounded autonomous cycles
 
 ## Context
 
@@ -16,7 +16,7 @@ One instruction should support a week of useful work with no scheduled model pol
 
 Use the existing project lock, SQLite transactions, jobs, member commands, decisions and adapter ownership. A loop inside a long-lived CEO process would occupy a slot and lose its plan on restart. An external cron job would race operator actions and duplicate accounting. Keep the durable intent in SQLite and let the existing admission loop reconcile it. Fixed `--every-minutes` still means repeat the same brief; a bounded series advances only on a committed coordinator choice.
 
-Proposed CLI sketch, **not available today**:
+Operator example (requires a configured, trusted coordinator):
 
 ```sh
 noxlet cycle create --key week-01 --to ceo --for-hours 168 --max-runs 120 \
@@ -42,7 +42,7 @@ operator grant → first root → child tasks / messages / answers / returns
                       └─ failure / ambiguity / unresolved work → hold
 ```
 
-Proposed member surface on the active coordinator root only: `cycle next --key K --body-stdin TITLE`, `cycle defer --key K --after-minutes N REASON`, `cycle finish --key K REASON`. Each is a terminal staged disposition with a concise outcome supplied separately via `--summary-stdin` or `--summary-file` (only one stdin consumer). Use existing `yield` for intermediate work and `decision request` for a reserved choice while the root is still active. A valid ordinary completion without a next intent closes the series after settlement; never infer a next action from free text. `defer` is a single explicit future review with a positive delay before expiry; it costs a normal launch. If no useful next check exists, finish. No idle heartbeat.
+Only the active coordinator root can stage `cycle next`, `cycle defer` or `cycle finish`. See the [CLI examples](../../../docs/cli.md#bounded-cycles) for summaries, briefs and delayed admission. Use existing `yield` for intermediate work and `decision request` for a reserved choice while the root is still active. A valid ordinary completion without a next intent closes the series after settlement; never infer a next action from free text. `defer` is a single explicit future review with a positive delay before expiry; it costs a normal launch. If no useful next check exists, finish. No idle heartbeat.
 
 The supervisor derives series, root and generation from the claim. A child, delivery, stale caller or synthesis-only attempt cannot schedule a successor. `next` goes to the same coordinator, never a caller-selected replacement. Key replay after receipt loss returns the same staged choice; a conflicting second disposition is refused. Recheck scope, deadline, remaining capacity and revision at commit and at dispatch. Invalid stream, lost process, changed revision or failed exit cannot advance. Fenced success stores the result and continuation as one transaction, not a second CLI submission.
 
@@ -70,7 +70,7 @@ Zero **unreserved** headroom prevents new promises, not execution of already fun
 
 ### 4. Admission, stopping and recovery
 
-At `jobs::claim`, under the existing immediate transaction, check owner, pause, cooldown and reconciliation, reconcile eligible series, then claim at most one job. Materialize a due successor together with its unique cycle record, predecessor link, reservation transfer and events. Re-read state on every turn. Repeated wakes or a crash after commit find the same queued job. No held series job can bypass those checks through `eligible_jobs`. Recheck immediately before spawn; serialize authorization against cancellation and treat an already admitted generation as in flight. Never hold a SQLite transaction across a process launch.
+Before claim, `cycle::tick` checks project eligibility under an immediate transaction. Materialize a due successor together with its unique cycle record, predecessor link, reservation transfer and events. `jobs::claim` rechecks admission separately. Repeated wakes or a crash after commit find the same queued job. Holds on settlement do not prevent already funded current-tree work. A stopped operator can bind a failed child generation to a completed replacement via `cycle resolve`; record the rationale and settle in one transaction. Recheck immediately before spawn; serialize authorization against cancellation and treat an already admitted generation as in flight. Never hold a SQLite transaction across a process launch.
 
 | Condition | Admission and recovery |
 | --- | --- |

@@ -75,4 +75,25 @@ CREATE TABLE observations(
 CREATE VIEW eligible_jobs AS SELECT j.* FROM jobs j WHERE NOT EXISTS(
     SELECT 1 FROM dependencies d JOIN jobs p ON d.prerequisite=p.id WHERE d.task=j.id AND p.state<>'done') AND NOT EXISTS(
     SELECT 1 FROM runs WHERE member=j.member AND state IN ('launching','running'));
-PRAGMA user_version=18;
+CREATE TABLE series(
+    id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
+    original INTEGER NOT NULL UNIQUE REFERENCES jobs, ceiling INTEGER NOT NULL CHECK(ceiling>0),
+    expires INTEGER NOT NULL, cadence INTEGER NOT NULL, report_due INTEGER NOT NULL,
+    observed INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'active', last_hold TEXT
+);
+CREATE TABLE cycles(
+    series INTEGER NOT NULL REFERENCES series, ordinal INTEGER NOT NULL, root INTEGER NOT NULL UNIQUE REFERENCES jobs,
+    action TEXT, title TEXT, body TEXT, due INTEGER, PRIMARY KEY(series,ordinal)
+);
+CREATE TABLE cycle_reports(
+    series INTEGER NOT NULL REFERENCES series, sequence INTEGER NOT NULL, snapshot TEXT NOT NULL CHECK(json_valid(snapshot)),
+    PRIMARY KEY(series,sequence)
+);
+CREATE VIEW cycle_jobs AS SELECT c.series,c.ordinal,j.id,j.state,j.generation,j.delivery,
+    (j.state IN ('queued','waiting','blocked') OR (j.state='running' AND r.resume_reserved=1)) AS reserved
+    FROM jobs j JOIN cycles c ON c.root=coalesce(j.root,j.id)
+    LEFT JOIN runs r ON r.task=j.id AND r.generation=j.generation;
+CREATE VIEW cycle_budget AS SELECT s.id,s.ceiling,sum(j.generation) AS charged,
+    sum(j.reserved) + EXISTS(SELECT 1 FROM cycles c WHERE c.series=s.id AND c.due IS NOT NULL) AS reserved
+    FROM series s JOIN cycle_jobs j ON j.series=s.id GROUP BY s.id;
+PRAGMA user_version=19;

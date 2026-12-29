@@ -22,6 +22,89 @@ handoff() {
   fi
 }
 session=${9:-ses_$$}
+case "$7" in
+  *'"instruction":"RECOVERY_SERIES"'*)
+    case "$7" in
+      *'"children"'*)
+        if "$NOXLET_BIN" task replace t3 --generation 1 --key foreign inspect; then exit 1; fi
+        request cycle next --key follow --summary 'Checks accepted' FOLLOW_UP ;;
+      *) handoff task --reserve --to lead RECOVERY_PAIR ;;
+    esac ;;
+  *'"instruction":"RECOVERY_PAIR"'*)
+    case "$7" in
+      *'"id":"t5"'*)
+        "$NOXLET_BIN" task show t5 | grep -q '"evidence":"checked"'
+        request task accept t3 --generation 1 --replacement t5 --key verified --reason 'Test and review on frozen v1' ;;
+      *'"children"'*)
+        "$NOXLET_BIN" task show t4 | grep -q '"evidence":"checked"'
+        handoff task replace t3 --generation 1 --key independent 'Review frozen v1' ;;
+      *)
+        request task --reserve --to check REVIEW_PROVIDER_ERROR
+        request task --reserve --to tester 'Test frozen v1'
+        request yield --after t3,t4 ;;
+    esac ;;
+  *'"instruction":"REVIEW_PROVIDER_ERROR"'*) echo '{"type":"error","error":{"message":"fixture failure"}}'; exit 1 ;;
+  *'"instruction":"RECOVERY_PARTIAL"'*)
+    case "$7" in *'"children"'*) payload='Escalated' ;; *) handoff task --reserve --to check PARTIAL_STREAM ;; esac ;;
+  *'"instruction":"PARTIAL_STREAM"'*)
+    echo '{"type":"step_start","sessionID":"ses_partial","part":{"type":"step-start"}}'
+    echo '{"type":"error","error":{"statusCode":503}}'; exit 1 ;;
+  *'"instruction":"RECOVERY_UNKNOWN"'*) handoff task --reserve --to check UNCERTAIN_WORK ;;
+  *'"instruction":"RECOVERY_CRASH"'*) handoff task --reserve --to check UNCERTAIN_CRASH ;;
+  *'"instruction":"UNCERTAIN_CRASH"'*) request fail --kind uncertain 'Cannot establish effects'; exit 1 ;;
+  *'"instruction":"UNCERTAIN_WORK"'*) request fail --kind uncertain 'Cannot establish effects' ;;
+  *'"instruction":"RECOVERY_TWICE"'*)
+    case "$7" in
+      *'"id":"t3"'*)
+        if "$NOXLET_BIN" task replace t3 --generation 1 --key loop inspect; then exit 1; fi
+        if "$NOXLET_BIN" task accept t2 --generation 1 --replacement t3 --key wrong --reason rejected; then exit 1; fi
+        payload='Escalated' ;;
+      *'"children"'*) handoff task replace t2 --generation 1 --key repair TEMPORARY_ALWAYS ;;
+      *) handoff task --reserve --to check TEMPORARY_ALWAYS ;;
+    esac ;;
+  *'"instruction":"RECOVERY_ALWAYS"'*|*'"instruction":"RECOVERY_WRITE"'*|*'"instruction":"RECOVERY_BUG"'*)
+    case "$7" in
+      *'"children"'*) payload='Escalated' ;;
+      *RECOVERY_ALWAYS*) handoff task --reserve --to check TEMPORARY_ALWAYS ;;
+      *RECOVERY_WRITE*) handoff task --reserve --to check WRITE_ARTIFACT ;;
+      *RECOVERY_BUG*) handoff task --reserve --to check IMPLEMENTATION_BUG ;;
+    esac ;;
+  *'"instruction":"TEMPORARY_ALWAYS"'*) echo '{"type":"error","error":{"statusCode":503}}'; exit 1 ;;
+  *'"instruction":"IMPLEMENTATION_BUG"'*) request fail --kind implementation 'Regression in candidate' ;;
+  *'"instruction":"RECOVERY_ONCE"'*)
+    case "$7" in
+      *'"children"'*) payload='checked after retry' ;;
+      *) handoff task --reserve --to check TEMPORARY_ONCE ;;
+    esac ;;
+  *'"instruction":"TEMPORARY_ONCE"'*)
+    if [ ! -e transient-seen ]; then
+      touch transient-seen
+      echo '{"type":"error","error":{"statusCode":503}}'
+      exit 1
+    fi ;;
+  *'"instruction":"RECOVERY_REVIEW"'*)
+    case "$7" in
+      *'"id":"t3"'*)
+        "$NOXLET_BIN" task show t3 | grep -q '"evidence":"checked"'
+        "$NOXLET_BIN" task accept t2 --generation 1 --key accepted --replacement t3 --reason 'Verified same revision' >/dev/null
+        payload='review verified' ;;
+      *'"children"'*)
+        "$NOXLET_BIN" task replace t2 --generation 1 --key retry 'inspect again' | grep -q '"id":"t3"'
+        "$NOXLET_BIN" task replace t2 --generation 1 --key retry 'inspect again' | grep -q '"id":"t3"'
+        "$NOXLET_BIN" yield --after t3 >/dev/null ;;
+      *) handoff task --reserve --to check BAD_EXIT ;;
+    esac ;;
+esac
+case "$7" in
+  *'"instruction":"CYCLE_PLAN"'*)
+    request cycle defer --key later --summary 'first outcome' --after-minutes 5 CYCLE_REVIEW ;;
+  *'"instruction":"CYCLE_REVIEW"'*)
+    case "$7" in *'"previous_summary":"first outcome"'*) ;; *) exit 1 ;; esac
+    request cycle next --key final --summary 'reviewed' CYCLE_LAST
+    request cycle next --key final --summary 'reviewed' CYCLE_LAST ;;
+  *'"instruction":"CYCLE_LAST"'*)
+    request cycle finish --key finish --summary 'verified second outcome' done ;;
+esac
 case "$7" in *CAPTURE_HANG*) printf '%s' "$NOXLET_CALLER" > pending-context; mv pending-context attempt-context ;; esac
 if [ "${7#*RECOVER_SUMMARY}" != "$7" ]; then
   case "$7" in

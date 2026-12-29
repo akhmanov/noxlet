@@ -4,6 +4,7 @@ use serde_json::json;
 use crate::{Error, assignment::Step, decisions, events::append, worker::Outcome};
 
 pub struct Claim {
+    pub cycle: Option<serde_json::Value>,
     pub synthesis: bool,
     pub receipts: Vec<serde_json::Value>,
     pub thread: i64,
@@ -40,7 +41,7 @@ pub fn recover(tx: &Transaction<'_>) -> Result<(), Error> {
         append(
             tx,
             "task.needs_reconciliation",
-            json!({"task_id":format!("t{task}"),"generation":generation}),
+            json!({"task_id":format!("t{task}"),"generation":generation,"error":"lost_owner","failure_class":"uncertain"}),
         )?;
     }
     Ok(())
@@ -65,7 +66,9 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     let candidate=tx.query_row(
         "SELECT j.id,j.instruction,j.generation,d.revision,d.id,j.assignment,j.thread,j.delivery,j.retry_base,j.synthesis
          FROM eligible_jobs j LEFT JOIN decisions d ON d.id=(SELECT max(id) FROM decisions WHERE task=j.id AND NOT superseded)
-          WHERE (j.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL)) OR (j.state='waiting' AND d.instruction<>j.instruction)
+           WHERE ((j.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL)) OR (j.state='waiting' AND d.instruction<>j.instruction))
+           AND NOT EXISTS(SELECT 1 FROM cycles c JOIN series s ON c.series=s.id WHERE c.root=coalesce(j.root,j.id)
+               AND (s.state<>'active' OR unixepoch() NOT BETWEEN s.observed AND s.expires-1))
          ORDER BY j.id LIMIT 1",
          [], |r| Ok((
              r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?,
@@ -123,7 +126,9 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     }
     let generation = previous + 1;
 
-    let refusal = if !crate::collaboration::authorized(&tx, task, team)? {
+    let refusal = if !crate::collaboration::authorized(&tx, task, team)?
+        || !crate::recovery::dispatch(&tx, team, task)?
+    {
         Some("policy_denied")
     } else if crate::collaboration::remaining(&tx, task, team)? < 0 {
         Some("run_limit")
@@ -138,9 +143,10 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
         append(
             &tx,
             "task.failed",
-            json!({"task_id":format!("t{task}"),"error":reason}),
+            json!({"task_id":format!("t{task}"),"error":reason,"failure_class":crate::recovery::class(reason)}),
         )?;
         crate::collaboration::wake(&tx, task)?;
+        crate::cycle::settled(&tx, task)?;
         tx.commit()?;
         return Ok(None);
     }
@@ -163,13 +169,13 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     }
     let model = agent.selector(model);
     let children=tx.prepare(
-        "SELECT t.id,t.member,t.state,t.evidence,t.error FROM jobs t
+        "SELECT t.id,t.member,t.state,t.evidence,t.error,t.generation FROM jobs t
          JOIN runs r ON r.task=t.parent AND r.generation=t.parent_generation
          WHERE t.parent=?1 AND r.revision=?2 AND t.parent_generation>?3
          AND t.state IN ('done','failed','interrupted') ORDER BY t.id DESC LIMIT 8")?
         .query_map(params![task,revision,retry_base],|r|Ok(json!({
             "id":format!("t{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(1)?,
-            "state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?
+            "state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?,"generation":r.get::<_,i64>(5)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let receipts=tx.prepare("SELECT operation,json_extract(response,'$.id'),key FROM receipts WHERE task=?1 AND revision=?2 AND json_extract(response,'$.id') IS NOT NULL ORDER BY rowid DESC LIMIT 32")?.query_map(params![task,revision],|r|Ok(json!({"op":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"key":r.get::<_,String>(2)?.strip_prefix("key:")})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut history = crate::conversation::history(&tx, thread, task, &revision)?;
@@ -226,8 +232,10 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
         },
         json!({"job":task,"generation":generation,"revision":revision,"member":member,"thread":format!("th{thread}")}),
     )?;
+    let cycle = crate::cycle::context(&tx, task)?;
     tx.commit()?;
     Ok(Some(Claim {
+        cycle,
         synthesis,
         receipts,
         records,
@@ -320,32 +328,42 @@ pub fn finish(
         [task, generation],
         |r| r.get(0),
     )?;
+    use crate::member::{FailureKind, Request};
+    let intent = intent
+        .as_deref()
+        .map(serde_json::from_str::<Request>)
+        .transpose()
+        .map_err(|_| Error::new("invalid_intent", "Invalid staged action"))?;
+    // A bad exit invalidates the result, but cannot make reported uncertainty safe to repeat.
+    let uncertain = matches!(
+        intent,
+        Some(Request::Fail {
+            kind: FailureKind::Uncertain,
+            ..
+        })
+    );
     let outcome = match (outcome, intent) {
-        (Outcome::Completed(_), Some(raw)) if !changed => {
-            use crate::member::Request;
-            match serde_json::from_str::<Request>(&raw)
-                .map_err(|_| Error::new("invalid_intent", "Invalid staged action"))?
-            {
-                Request::Complete { result } => Outcome::Completed(result),
-                Request::Fail { reason } => Outcome::MemberFailure(reason),
-                Request::Yield { after } => {
-                    Outcome::Yield(crate::member::targets(&tx, claim, &after)?)
-                }
-                Request::Question {
-                    question,
-                    options,
-                    recommendation,
-                } => Outcome::Question {
-                    question,
-                    options,
-                    recommendation,
-                },
-                _ => return Err(Error::new("invalid_intent", "Unexpected staged operation")),
+        (Outcome::Completed(_), Some(request)) if !changed => match request {
+            Request::Complete { result } => Outcome::Completed(result),
+            Request::Cycle { choice, .. } if claim.cycle.is_some() && !claim.synthesis => {
+                Outcome::Completed(crate::cycle::commit(&tx, claim, choice)?)
             }
-        }
+            Request::Fail { reason, kind } => Outcome::MemberFailure(reason, kind),
+            Request::Yield { after } => Outcome::Yield(crate::member::targets(&tx, claim, &after)?),
+            Request::Question {
+                question,
+                options,
+                recommendation,
+            } => Outcome::Question {
+                question,
+                options,
+                recommendation,
+            },
+            _ => return Err(Error::new("invalid_intent", "Unexpected staged operation")),
+        },
         (other, _) => other,
     };
-    let (state, evidence, error) = match &outcome {
+    let (mut state, evidence, mut error) = match &outcome {
         Outcome::Ambiguous => ("needs_reconciliation", None, Some("unconfirmed_exit")),
         Outcome::Interrupted => ("interrupted", None, Some("stopped")),
         Outcome::Exhausted(delay) => {
@@ -361,7 +379,14 @@ pub fn finish(
         _ if changed && attempts >= 3 => ("failed", None, Some("attempt_limit")),
         _ if changed => ("waiting", None, None),
         Outcome::Failed(reason) => ("failed", None, Some(*reason)),
-        Outcome::MemberFailure(reason) => ("failed", Some(reason.clone()), Some("worker_failed")),
+        Outcome::MemberFailure(reason, kind) => {
+            let (state, code) = match kind {
+                FailureKind::Execution => ("failed", "worker_failed"),
+                FailureKind::Implementation => ("failed", "implementation_failed"),
+                FailureKind::Uncertain => ("needs_reconciliation", "uncertain_effects"),
+            };
+            (state, Some(reason.clone()), Some(code))
+        }
         Outcome::Yield(targets) => {
             let mut pending = 0;
             for id in targets {
@@ -388,6 +413,10 @@ pub fn finish(
             ("done", Some(value.clone()), None)
         }
     };
+    if uncertain && state != "needs_reconciliation" {
+        state = "needs_reconciliation";
+        error = Some("uncertain_effects");
+    }
     if tx.execute(
         "UPDATE runs SET state=?3,session=?4,intent=NULL WHERE task=?1 AND generation=?2
          AND state IN ('running','launching') AND revision=?5 AND member=?6",
@@ -417,10 +446,13 @@ pub fn finish(
                 "task"
             }
         ),
-        json!({"job":task,"thread":format!("th{}",claim.thread),"member":claim.assignment.name,"generation":generation,"error":error}),
+        json!({"job":task,"thread":format!("th{}",claim.thread),"member":claim.assignment.name,"generation":generation,"error":error,"failure_class":error.map(crate::recovery::class)}),
     )?;
 
-    if matches!(state, "done" | "failed" | "interrupted") {
+    let retry = state == "failed"
+        && !changed
+        && crate::recovery::on_failure(&tx, team, claim, error.unwrap())?;
+    if !retry && matches!(state, "done" | "failed" | "interrupted") {
         crate::collaboration::wake(&tx, task)?;
     }
     crate::team::save_session(
@@ -463,6 +495,7 @@ pub fn finish(
             )?;
         }
     }
+    crate::cycle::settled(&tx, task)?;
     tx.commit()?;
     Ok(())
 }

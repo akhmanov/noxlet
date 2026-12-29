@@ -345,7 +345,7 @@ fn configured_readers_and_idle_control_do_not_create_state() {
     drop(conn);
     fs::remove_file(&db).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.pragma_update(None, "user_version", 17).unwrap();
+    conn.pragma_update(None, "user_version", 18).unwrap();
     drop(conn);
     assert_eq!(
         error(p, p, &["init", "--json"])["error"]["code"],
