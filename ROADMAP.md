@@ -22,6 +22,8 @@ For each assignment record acceptance, unexpected operator interventions, elapse
 
 ## Next: make the successful path repeatable
 
+**Proposed engineering checkpoint:** [Bound autonomous cycles](openspec/changes/bound-autonomous-cycles/design.md). Give one coordinator a time-limited objective and a shared launch allowance. Require two independently selected outcomes, one safe restart and a periodic local report without a second operator submission. Rehearse expiry, uncertain execution and a pending human answer with fixtures before any separately authorized live trial. Integration and publication remain separate decisions.
+
 Address data loss, unauthorized effects or duplicate execution immediately. For other friction, try improving instructions, skills or examples first. Open an implementation change when a problem recurs or prevents an important assignment. Include a failing example and a way to verify the improvement. Keep domain-specific processes in the project team.
 
 **Checkpoint:** A second operator can set up their own team, choose a model, complete a task, handle a question and explain the report using the published instructions alone. Verify a clean setup on macOS and Linux and record the adapter versions actually tested.

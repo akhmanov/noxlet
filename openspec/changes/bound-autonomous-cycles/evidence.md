@@ -1,0 +1,5 @@
+# Architecture baseline · proposal only
+
+On the integrated `855cec1` development CLI, a fresh local fixture with one slot, `max_runs_per_task: 3` and depth one ran `task --every-minutes 30 CAPTURE_HANG`. Through the fixture's authenticated member channel the coordinator delegated `ASK for scope` to an editor and finished without yielding. The child asked a human question. To simulate elapsed time without real waiting the operator set `schedules.due` into the past twice in the disposable database, waiting for the new root to complete each time. The operator then unscheduled the original and stopped the supervisor.
+
+Observed: `t1 done`, `t2 waiting`, `t3 done`, `t4 done`; one question still pending. `report --json` attributed two launches to t1 and one each to t3 and t4. Each root respected its own cap. There was neither a series-wide cap nor a settlement barrier. An earlier two-launch probe could not reserve the child's question return, so it was unsuitable for the pending-child scenario. No real providers were used. This confirms current fixed-repetition semantics; none of the proposed commands or guarantees are implemented yet.

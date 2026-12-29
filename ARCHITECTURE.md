@@ -54,3 +54,7 @@ Check ownership, revision, generation and pinned versus loaded recipients under 
 ## Recovery
 
 Pause stops new claims. Stop closes admission, drains briefly and interrupts owned children. A lost owner or unconfirmed exit blocks admission until the operator verifies termination and confirms the exact generation while stopped. A PID alone is insufficient. Reconciliation and retry are separate actions. Never replay a completed task on restart.
+
+## Proposed: bounded autonomous cycles
+
+The [cycle design](openspec/changes/bound-autonomous-cycles/design.md) extends the same supervisor and task tree with an operator-owned time and launch envelope. It is not implemented. Today's `task --every-minutes` repeats the original assignment after root success; it does not wait for every descendant or enforce a total across roots.

@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [bound-autonomous-cycles](changes/bound-autonomous-cycles/design.md) | Proposed: coordinator-selected next work, shared launch allowance, expiry and periodic local reports. |
 | [show-task-prerequisites](changes/show-task-prerequisites/evidence.md) | L05 integrated: direct prerequisites in operator task detail. Blind user comparison still open. |
 | [distribute-prebuilt-releases](changes/distribute-prebuilt-releases/tasks.md) | Stable installation verification still open. |
 
