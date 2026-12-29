@@ -1,5 +1,7 @@
 # L11 cycle 1 — technical disposition
 
+For the local development replay of both L11 views on top of the L12 inventory fix, see the [cumulative verification](../show-decision-task-source/evidence.md#local-development-replay-after-l12).
+
 **Pass for local product acceptance on this revision.** CEO decision r1 selected the [returning operator case](../../../.noxlet/backlog/identify-task-notes.md). CTO t5 found that the operator query omitted the task scope stored with each post. The change reads it from the same snapshot only for verbose human display. This removes a second read and manual event matching from the exercised case. The label is historical; it does not establish receipt, use, approval or relevance to a later revision.
 
 ## Revision

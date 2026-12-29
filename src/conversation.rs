@@ -70,7 +70,7 @@ pub fn list(db: &Connection) -> Result<Value, Error> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"threads":rows}))
 }
-pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
+pub fn show(project: &Project, id: &str, include_task_scope: bool) -> Result<Value, Error> {
     let mut conn = store::reader(project)?;
     let db = conn.transaction()?;
     let owner = db.query_row("SELECT owner FROM supervisor", [], |r| r.get(0))?;
@@ -86,10 +86,18 @@ pub fn show(project: &Project, id: &str) -> Result<Value, Error> {
             Ok(json!({"member":r.get::<_,String>(0)?,"subscribed":r.get::<_,bool>(1)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut s =
-        db.prepare("SELECT id,sender,kind,body,reply_to FROM posts WHERE thread=?1 ORDER BY id")?;
+    let mut s = db.prepare(
+        "SELECT id,sender,kind,body,reply_to,CASE WHEN ?2 THEN scope END
+         FROM posts WHERE thread=?1 ORDER BY id",
+    )?;
     let messages = s
-        .query_map([thread], read_message)?
+        .query_map(params![thread, include_task_scope], |r| {
+            let mut message = read_message(r)?;
+            if let Some(task) = r.get::<_, Option<i64>>(5)? {
+                message["task_scope"] = json!(format!("t{task}"));
+            }
+            Ok(message)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut s=db.prepare("SELECT id,delivery,member,state,error,generation FROM jobs WHERE thread=?1 AND delivery IS NOT NULL ORDER BY id")?;
     let deliveries=s.query_map([thread],|r|{

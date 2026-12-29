@@ -754,7 +754,9 @@ impl Cli {
                 let value = match action {
                     None => conversation::new_thread(&project, title.as_deref().unwrap(), with)?,
                     Some(ThreadAction::List) => conversation::list(&store::reader(&project)?)?,
-                    Some(ThreadAction::Show { id }) => conversation::show(&project, id)?,
+                    Some(ThreadAction::Show { id }) => {
+                        conversation::show(&project, id, !self.json && self.verbose)?
+                    }
                     Some(ThreadAction::Subscribe { id, member }) => {
                         conversation::subscribe(&project, id, member, true)?
                     }
@@ -923,7 +925,7 @@ impl Cli {
                     if self.json {
                         println!("{}", json!({"records":records}));
                     } else {
-                        ui.records(&records);
+                        ui.records(&records, task.is_none());
                     }
                 }
                 Some(Decision::Discuss { id, comment }) => {

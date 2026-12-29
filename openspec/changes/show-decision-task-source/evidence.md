@@ -29,3 +29,9 @@ Pass for local product acceptance on the exact cumulative candidate above. Indep
 Residual risk: `docs/cli.md:242` already generalizes source inheritance. Operator replacements inherit the source; a member can replace a choice from another job in the same discussion. The display reads each record independently, so the two Task values may legitimately differ. This case was source-traced, not replayed. A future focused regression could compare both rows to their details and qualify the older wording. The association alone says nothing about current state; inspect `task show ID`. Unaided time savings remain unmeasured.
 
 CEO owns the CPO acceptance handoff and final COO review. Reopen verification on either hash change or any false association. No integration or release decision is implied.
+
+## Local development replay after L12
+
+On `change/verify-l11-operator-views` at `c7cfbae`, checked the two saved SHA-256 values above. Applied only the cumulative candidate, tests first. All three focused regressions failed on the missing source column or labels, then passed with the candidate. Confirmed reverse applicability before adding a fourth check: one member supersedes their own choice from t1 while assigned to t2 in the same discussion. Record detail and verbose inventory both retained r1 → t1 and r2 → t2. Qualified the operator-only inheritance rule in the CLI reference.
+
+Reviewed both gates and recorded fields against the current CLI. `just check` passed on macOS with 135 control-loop and 19 project tests and 42 strict OpenSpec validations. Isolated fixtures, no provider calls. Both L11 views are present on this local development branch only; do not stack the two candidate patches. The approved release commit `4ecce3d` predates this replay.

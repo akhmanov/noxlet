@@ -773,7 +773,7 @@ impl Ui {
             self.table(["ID", "Status", "Member", "Title"], children);
         }
         if !records.is_empty() {
-            self.records(records);
+            self.records(records, false);
         }
         for d in pending.iter().filter(|d| d["task_id"] == t.id) {
             let mut question = d.clone();
@@ -956,6 +956,9 @@ impl Ui {
                 let reply = m["reply_to"]
                     .as_str()
                     .map_or_else(String::new, |parent| format!(" [reply to {parent}]"));
+                let task = m["task_scope"]
+                    .as_str()
+                    .map_or_else(String::new, |id| format!(" [task {id}]"));
                 let addressed = targets.get(id).map_or_else(String::new, |names| {
                     format!(
                         " {} {}",
@@ -967,7 +970,7 @@ impl Ui {
                     self.line(
                         0,
                         ACCENT,
-                        &format!("{}{addressed} · {id}{reply}", who(sender)),
+                        &format!("{}{addressed} · {id}{reply}{task}", who(sender)),
                     );
                     self.line(0, "", text(&m["text"]));
                     println!();
@@ -975,7 +978,10 @@ impl Ui {
                     self.line(
                         0,
                         "",
-                        &format!("{id} {sender}{reply}{addressed}: {}", text(&m["text"])),
+                        &format!(
+                            "{id} {sender}{reply}{task}{addressed}: {}",
+                            text(&m["text"])
+                        ),
                     );
                 }
             }
@@ -1004,28 +1010,40 @@ impl Ui {
         }
     }
 
-    pub fn records(&self, records: &[Value]) {
+    pub fn records(&self, records: &[Value], inventory: bool) {
         if records.is_empty() {
             self.hint("No records.");
             return;
         }
         self.heading(&format!("Decisions · {}", records.len()));
-        self.table(
-            ["ID", "Author", "Choice"],
-            records
-                .iter()
-                .map(|r| {
-                    let mut title = text(&r["title"]).to_owned();
-                    if let Some(id) = r["superseded_by"].as_str() {
-                        title += &format!("  (superseded by {id})");
-                    }
-                    if self.verbose {
-                        title += &format!(" · {}", text(&r["reason"]));
-                    }
-                    [text(&r["id"]).into(), who(text(&r["author"])), title]
-                })
-                .collect(),
-        );
+        let rows = records.iter().map(|r| {
+            let mut title = text(&r["title"]).to_owned();
+            if let Some(id) = r["superseded_by"].as_str() {
+                title += &format!("  (superseded by {id})");
+            }
+            if self.verbose {
+                title += &format!(" · {}", text(&r["reason"]));
+            }
+            (
+                text(&r["id"]),
+                who(text(&r["author"])),
+                text(&r["task"]),
+                title,
+            )
+        });
+        if inventory && self.verbose {
+            self.table(
+                ["ID", "Author", "Task", "Choice"],
+                rows.map(|(id, author, task, title)| [id.into(), author, task.into(), title])
+                    .collect(),
+            );
+        } else {
+            self.table(
+                ["ID", "Author", "Choice"],
+                rows.map(|(id, author, _, title)| [id.into(), author, title])
+                    .collect(),
+            );
+        }
     }
     pub fn record(&self, r: &Value) {
         self.heading(&format!("{} · {}", text(&r["id"]), text(&r["title"])));

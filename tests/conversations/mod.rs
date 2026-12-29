@@ -113,12 +113,17 @@ fn report_tracks_launch_bytes_without_repeating_the_current_body() {
     assert_eq!(old["usage"][0]["cost"], 0.01);
 }
 
-fn show_thread_text(p: &Project) -> String {
+fn show_thread_text(p: &Project, flags: &[&str]) -> String {
+    show_text(p, &[&["thread", "show", "th1"][..], flags].concat())
+}
+
+fn show_text(p: &Project, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
         .current_dir(p.0.path())
         .env_clear()
+        .env("HOME", p.0.path().join("user"))
         .env("NOXLET_HOME", p.0.path().join("state"))
-        .args(["thread", "show", "th1"])
+        .args(args)
         .output()
         .unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
@@ -173,6 +178,149 @@ fn repeated_decisions_are_deduplicated_within_one_delivery_only() {
         "r1",
     ]);
     assert_eq!(revised["delivery"], "x1");
+    p.json(&["stop"]);
+    let verbose = show_text(&p, &["decision", "list", "--verbose"]);
+    let tasks = verbose
+        .lines()
+        .filter_map(|line| {
+            let mut cells = line.split_whitespace();
+            matches!(cells.next(), Some("r1" | "r2" | "r3")).then(|| cells.nth(1).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tasks, ["—", "—", "—"], "{verbose}");
+}
+
+#[test]
+fn verbose_decision_inventory_shows_only_each_records_task() {
+    let p = Project::new();
+    p.json(&["task", "--require-approval", "same"]);
+    p.json(&["task", "--thread", "th1", "--require-approval", "same"]);
+    let choice = ["decision", "add", "Task t9", "--reason", "mentions t1"];
+    for source in [
+        &["--task", "t2"][..],
+        &["--task", "t1"],
+        &["--thread", "th1"],
+        &[],
+    ] {
+        p.json(&[choice.as_slice(), source].concat());
+    }
+    p.json(&[
+        "decision",
+        "add",
+        "Email",
+        "--reason",
+        "Full copy",
+        "--supersedes",
+        "r1",
+    ]);
+
+    let status = p.json(&["status"]);
+    let log = p.json(&["log"]);
+    assert_eq!(status["supervisor"], "stopped");
+    let inventory = show_text(&p, &["decision", "list", "--verbose"]);
+    let lines = |text: &str| {
+        text.lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lines(&inventory),
+        [
+            "Decisions · 5",
+            "ID Author Task Choice",
+            "r1 You t2 Task t9 (superseded by r5) · mentions t1",
+            "r2 You t1 Task t9 · mentions t1",
+            "r3 You — Task t9 · mentions t1",
+            "r4 You — Task t9 · mentions t1",
+            "r5 You t2 Email · Full copy",
+        ]
+    );
+    assert_eq!(
+        lines(&show_text(&p, &["decision", "list"])),
+        [
+            "Decisions · 5",
+            "ID Author Choice",
+            "r1 You Task t9 (superseded by r5)",
+            "r2 You Task t9",
+            "r3 You Task t9",
+            "r4 You Task t9",
+            "r5 You Email"
+        ]
+    );
+    let filtered = [
+        "Decisions · 1",
+        "ID Author Choice",
+        "r2 You Task t9 · mentions t1",
+    ];
+    assert_eq!(
+        lines(&show_text(
+            &p,
+            &["decision", "list", "--task", "t1", "--verbose"]
+        )),
+        filtered
+    );
+    let task = lines(&show_text(&p, &["task", "show", "t1", "--verbose"]));
+    assert!(
+        task.windows(filtered.len())
+            .any(|section| section == filtered),
+        "{task:?}"
+    );
+    let records = p.json(&["decision", "list"]);
+    assert_eq!(p.json(&["decision", "list", "--verbose"]), records);
+    for (record, source) in records["records"].as_array().unwrap().iter().zip([
+        Some("t2"),
+        Some("t1"),
+        None,
+        None,
+        Some("t2"),
+    ]) {
+        assert_eq!(record["task"].as_str(), source);
+        let id = record["id"].as_str().unwrap();
+        assert_eq!(p.json(&["decision", "show", id]), *record);
+        let detail = show_text(&p, &["decision", "show", id]);
+        let task_field = detail.lines().find_map(|line| line.strip_prefix("Task: "));
+        assert_eq!(task_field, source);
+    }
+    assert_eq!(p.json(&["status"]), status);
+    assert_eq!(p.json(&["log"]), log);
+    p.json(&["decision", "answer", "d1", "reject"]);
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "rejected");
+    assert_eq!(show_text(&p, &["decision", "list", "--verbose"]), inventory);
+    assert!(!p.0.path().join("calls").exists());
+}
+
+#[test]
+fn member_supersession_uses_each_assignments_own_task() {
+    let p = Project::new();
+    p.json(&["task", "RECORD_CHOICE"]);
+    p.json(&["task", "--thread", "th1", "CAPTURE_HANG"]);
+    p.json(&["start"]);
+    let path = p.0.path().join("attempt-context");
+    p.until(&["status"], |_| path.exists());
+    let revised = p
+        .command(&[
+            "decision",
+            "add",
+            "Updated choice",
+            "--supersedes",
+            "r1",
+            "--reason",
+            "New evidence from t1",
+        ])
+        .env("NOXLET_CALLER", fs::read_to_string(path).unwrap())
+        .output()
+        .unwrap();
+    assert!(revised.status.success(), "{revised:?}");
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    p.json(&["stop"]);
+    let list = show_text(&p, &["decision", "list", "--verbose"]);
+    for (record, task) in [("r1", "t1"), ("r2", "t2")] {
+        let detail = p.json(&["decision", "show", record]);
+        assert_eq!(detail["task"], task);
+        let row = list.lines().find(|line| line.starts_with(record)).unwrap();
+        assert_eq!(row.split_whitespace().nth(2), Some(task), "{list}");
+    }
 }
 
 #[test]
@@ -343,6 +491,67 @@ fn task_notes_do_not_cross_into_a_sibling_with_the_same_title() {
     p.until(&["status"], |s| s["tasks"]["done"] == 2);
     let calls = fs::read_to_string(p.0.path().join("calls")).unwrap();
     assert_eq!(calls.matches("only for the first task").count(), 1);
+}
+
+#[test]
+fn verbose_thread_shows_only_recorded_task_targets() {
+    for (first, second) in [("t1", "t2"), ("t2", "t1")] {
+        let p = Project::new();
+        p.json(&["task", "same"]);
+        p.json(&["task", "--thread", "th1", "same"]);
+        p.json(&["send", "--task", first, "Correction"]);
+        p.json(&["send", "--thread", "th1", "Ordinary context mentions t1"]);
+        p.json(&["send", "--task", second, "Correction"]);
+        p.json(&["ask", "--task", first, "--to", "kim", "Confirm?"]);
+        // Model a historical reply without running any jobs in this inspection test.
+        p.db()
+            .execute(
+                "INSERT INTO posts(thread,sender,kind,body,reply_to,origin,generation)
+                 VALUES(1,'kim','reply','Confirmed',4,3,1)",
+                [],
+            )
+            .unwrap();
+
+        let status = p.json(&["status"]);
+        let log = p.json(&["log"]);
+        let history = p.json(&["thread", "show", "th1"]);
+        assert_eq!(status["supervisor"], "stopped");
+        assert_eq!(history["deliveries"].as_array().unwrap().len(), 1);
+        assert_eq!(p.json(&["thread", "show", "th1", "--verbose"]), history);
+        for message in history["messages"].as_array().unwrap() {
+            assert_eq!(message.as_object().unwrap().len(), 5);
+        }
+        let plain = show_thread_text(&p, &[]);
+        assert_eq!(
+            plain.lines().skip(1).take(5).collect::<Vec<_>>(),
+            [
+                "m1 operator: Correction",
+                "m2 operator: Ordinary context mentions t1",
+                "m3 operator: Correction",
+                "m4 operator -> kim: Confirm?",
+                "m5 kim [reply to m4]: Confirmed",
+            ]
+        );
+        let verbose = show_thread_text(&p, &["--verbose"]);
+        assert_eq!(
+            verbose
+                .lines()
+                .filter(|line| line.starts_with('m'))
+                .collect::<Vec<_>>(),
+            [
+                format!("m1 operator [task {first}]: Correction"),
+                "m2 operator: Ordinary context mentions t1".into(),
+                format!("m3 operator [task {second}]: Correction"),
+                format!("m4 operator [task {first}] -> kim: Confirm?"),
+                "m5 kim [reply to m4]: Confirmed".into(),
+            ]
+        );
+        assert_eq!(show_thread_text(&p, &["--verbose"]), verbose);
+        assert_eq!(p.json(&["thread", "show", "th1"]), history);
+        assert_eq!(p.json(&["status"]), status);
+        assert_eq!(p.json(&["log"]), log);
+        assert!(!p.0.path().join("calls").exists());
+    }
 }
 
 #[test]
@@ -641,7 +850,7 @@ fn thread_delivery_failures_do_not_look_like_task_success() {
         }])
     );
     assert_eq!(
-        show_thread_text(&p),
+        show_thread_text(&p, &[]),
         "th1 · General\nm1 operator -> sam: BAD_EXIT\nx1 sam: failed worker_exit\n"
     );
     let log = p.json(&["log", "--task", "t1"]);
@@ -735,7 +944,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
     assert_eq!(event["recipients"], serde_json::json!(["kim"]));
     let q = p.json(&["ask", "--thread", "th1", "--to", "sam", "What is ready?"]);
     assert_eq!(p.json(&["task", "list"])["tasks"], serde_json::json!([]));
-    let queued = show_thread_text(&p);
+    let queued = show_thread_text(&p, &[]);
     p.json(&["start"]);
     let h = p.until(&["thread", "show", "th1"], |h| {
         h["messages"].as_array().unwrap().len() == 8
@@ -779,7 +988,7 @@ fn addressed_posts_are_durable_correlated_and_not_tasks() {
         serde_json::json!([])
     );
     assert_eq!(
-        show_thread_text(&p),
+        show_thread_text(&p, &[]),
         concat!(
             "th1 · Planning\n",
             "m1 operator: shared context\n",
