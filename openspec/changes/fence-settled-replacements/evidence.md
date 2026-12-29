@@ -1,0 +1,7 @@
+# Settlement fence verification
+
+Base `ae33879`, local development only. In `tests/recovery/mod.rs`, the parent submitted two checks, t2 and t3, before either ran. After t2 failed and t3 succeeded, the parent linked t4 to t2 generation 1 and yielded. With supervision stopped, `cycle resolve c1 t2 --generation 1 --replacement t3 --reason 'Equivalent result'` succeeded even though t4 was queued. A separate disposable copy of that conflict dispatched t4 generation 1 on restart. Both regressions failed before the fix.
+
+After the fix the conflicting settlement returns `cycle_conflict` without a decision or event. Once t4 succeeds, only t4 can settle the failure. A manually seeded legacy conflict refuses t4 at generation zero with `policy_denied`, releases its waiting parent and charges only five launches (including the parent return). The refused job remains visible for inspection. Ordinary stopped settlement with no linked replacement and revoked-grant restart also passed.
+
+Reviewed the stopped lock and immediate settlement transaction, current-generation link, claim refusal before generation allocation and parent wake. No silent cancellation or new admission authority. `just check`: formatting, Clippy, 137 control-loop tests, 19 project tests and 43 strict OpenSpec validations passed on macOS. No live model or Linux run. On the earlier v0.2.0 candidate, check `task show` and let an outstanding linked substitute finish before resolving the failure.

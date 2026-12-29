@@ -306,7 +306,7 @@ Creation queues the first root and starts the clock, even while stopped. Repeat 
 noxlet cycle resolve c1 t17 --generation 2 --replacement t18 --reason 'Same revision reviewed independently'
 ```
 
-Only a failed child at that generation and a later successful task under the same parent and member qualify. The operator judges equivalence. The failed attempt stays failed in `report`; the recorded replacement clears only its settlement barrier, prevents retry of that child and does not restore launch credit. It cannot resolve an uncertain process, a delivery or a failed root.
+Only a failed child at that generation and a later successful task under the same parent and member qualify. Inspect `task show` first. If the parent already issued a linked replacement, wait for its outcome and use that ID on success. A different sibling cannot displace an outstanding or successful linked check. The operator judges equivalence. The failed attempt stays failed in `report`; the recorded replacement clears only its settlement barrier, prevents retry of that child and does not restore launch credit. It cannot resolve an uncertain process, a delivery or a failed root.
 
 Each positive generation is charged at claim, including retries, resumptions, deliveries and failed starts. Acknowledged launches are counted separately. Pending jobs, promised returns and a scheduled successor reserve capacity. Zero free launches does not take away existing reservations. Per-root limits also apply. Only the operator can create a new grant. No automatic integration or publication; trusted project tools still run as the local user.
 

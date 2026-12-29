@@ -371,12 +371,15 @@ impl Action {
                          AND a.state='failed' AND b.state='done' AND b.id>a.id AND a.delivery IS NULL AND b.delivery IS NULL
                          AND s.state IN ('active','paused') AND s.expires>unixepoch()
                          AND NOT EXISTS(SELECT 1 FROM cycles newer WHERE newer.series=s.id AND newer.ordinal>c.ordinal)
+                         AND NOT EXISTS(SELECT 1 FROM events e JOIN jobs linked ON 't'||linked.id=e.data->>'replacement'
+                            WHERE e.type='recovery.replaced' AND e.data->>'task_id'=?2 AND e.data->>'generation'=?3
+                            AND linked.id<>b.id AND linked.state NOT IN ('failed','interrupted','rejected'))
                          AND NOT EXISTS(SELECT 1 FROM events WHERE type='cycle.resolved' AND data->>'task_id'=?2)",
                         params![n,task,generation,replacement],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
                     let Some((job, thread)) = target else {
                         return Err(Error::new(
                             "cycle_conflict",
-                            "Check failed child generation and completed replacement by the same member and parent",
+                            "Check the failed generation and completed sibling by the same member. Inspect task show for a linked replacement first.",
                         ));
                     };
                     // Store the rationale as an operator record, not free text in the event stream.

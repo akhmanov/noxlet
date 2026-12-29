@@ -93,7 +93,7 @@ fn permitted(db: &Transaction<'_>, team: &Team, task: i64, retry: bool) -> Resul
         JOIN runs r ON r.task=j.id AND r.generation=j.generation
         WHERE j.id=?1 AND r.state='failed' AND j.delivery IS NULL AND j.parent_generation>p.retry_base AND NOT p.synthesis
         AND p.state IN ('queued','running','blocked','waiting')
-        AND NOT EXISTS(SELECT 1 FROM events WHERE type='recovery.revoked' AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation)
+        AND NOT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.revoked','cycle.resolved') AND data->>'task_id'='t'||j.id AND data->>'generation'=j.generation)
         AND ((NOT ?2 AND j.state='failed' AND j.retry_base=0) OR (?2 AND j.state='queued' AND j.retry_base=j.generation))
         AND NOT EXISTS(SELECT 1 FROM jobs WHERE parent=j.id)
         AND NOT EXISTS(SELECT 1 FROM posts WHERE origin=j.id)", params![task,retry],|r|{

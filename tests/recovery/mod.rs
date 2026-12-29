@@ -320,6 +320,88 @@ fn recovery_requires_direct_ownership_and_explicit_matching_verification() {
 }
 
 #[test]
+fn stopped_resolution_cannot_orphan_a_linked_check() {
+    let p = queued_with_sibling();
+    let mut args = [
+        "cycle",
+        "resolve",
+        "c1",
+        "t2",
+        "--generation",
+        "1",
+        "--replacement",
+        "t3",
+        "--reason",
+        "Equivalent result",
+    ];
+    let before = p.json(&["log"]);
+    failure(p.command(&args).output().unwrap(), "cycle_conflict");
+    assert_eq!(p.json(&["log"]), before);
+    assert!(
+        p.json(&["decision", "list"])["records"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.json(&["start"]);
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    failure(p.command(&args).output().unwrap(), "cycle_conflict");
+    args[7] = "t4";
+    assert_eq!(p.json(&args)["state"], "finished");
+}
+
+fn queued_with_sibling() -> Project {
+    let p = setup("tools: project, recovery: review", "8", "CAPTURE_HANG");
+    p.json(&["start"]);
+    for title in ["BAD_EXIT", "other check"] {
+        assert!(
+            member(&p, &["task", "--to", "check", title])
+                .status
+                .success()
+        );
+    }
+    block(&p, "t2,t3");
+    p.json(&["resume"]);
+    assert!(
+        member(
+            &p,
+            &[
+                "task",
+                "replace",
+                "t2",
+                "--generation",
+                "1",
+                "--key",
+                "recover",
+                "inspect"
+            ]
+        )
+        .status
+        .success()
+    );
+    block(&p, "t4");
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["task", "show", "t4"])["state"], "queued");
+    p
+}
+
+#[test]
+fn restart_refuses_already_settled_legacy_replacement() {
+    let p = queued_with_sibling();
+    p.db().execute_batch(r#"INSERT INTO records(task,thread,author,title,reason,alternatives) VALUES(2,1,'operator','Accepted t3','Equivalent result','[]');
+        INSERT INTO events(type,data) VALUES('cycle.resolved','{"series":"c1","task_id":"t2","generation":1,"replacement":"t3","record":"r1"}');"#).unwrap();
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.json(&["start"]);
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    let stale = p.json(&["task", "show", "t4"]);
+    assert_eq!(stale["generation"], 0, "{stale}");
+    assert_eq!(stale["error"], "policy_denied");
+    assert_eq!(p.json(&["cycle", "show", "c1"])["charged"], 5);
+}
+
+#[test]
 fn queued_replacement_rechecks_grant_after_restart() {
     let p = setup("tools: project, recovery: review", "8", "CAPTURE_HANG");
     p.json(&["start"]);

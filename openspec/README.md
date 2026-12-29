@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [fence-settled-replacements](changes/fence-settled-replacements/proposal.md) | Keep stopped recovery from abandoning a queued linked check. |
 | [show-recovery-disposition](changes/show-recovery-disposition/proposal.md) | Distinguish accepted replacements from unresolved failures in status and task lists. |
 | [recover-autonomous-execution](changes/recover-autonomous-execution/proposal.md) | Scoped child recovery, bounded retry and actionable escalation. |
 | [show-thread-task-scope](changes/show-thread-task-scope/evidence.md) | L11 first local candidate: identify a task note in a discussion. Awaiting integration. |
