@@ -475,9 +475,18 @@ pub fn budget(db: &Connection, task: i64) -> Result<Option<Value>, Error> {
     }).optional()?)
 }
 
+// Expiry also applies to offline reads before the next supervisor tick.
+pub const CLOSED_TASKS: &str = "SELECT j.id FROM cycle_jobs j JOIN series s ON j.series=s.id
+    WHERE s.state NOT IN ('active','paused') OR s.expires<=unixepoch()";
+
 pub fn check_answer(db: &Connection, task: i64) -> Result<(), Error> {
-    if db.query_row("SELECT EXISTS(SELECT 1 FROM cycle_jobs j JOIN series s ON j.series=s.id WHERE j.id=?1 AND (s.state NOT IN ('active','paused') OR s.expires<=unixepoch()))",[task],|r|r.get::<_,bool>(0))? {
-        return Err(Error::new("cycle_closed","Cannot requeue work under a closed grant"));
+    if db.query_row(&format!("SELECT ?1 IN ({CLOSED_TASKS})"), [task], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Err(Error::new(
+            "cycle_closed",
+            "This question belongs to a closed grant",
+        ));
     }
     Ok(())
 }
@@ -600,13 +609,17 @@ fn snapshot(db: &Connection, id: i64, live: bool) -> Result<Value, Error> {
             }
         }
     }
-    let mut questions=db.prepare("SELECT 'd'||d.id FROM decisions d JOIN cycle_jobs j ON j.id=d.task WHERE j.series=?1 AND d.answer IS NULL AND NOT d.superseded ORDER BY d.id")?;
-    let decisions = questions
-        .query_map([id], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let closed = !matches!(state.as_str(), "active" | "paused");
+    let decisions = if closed || now >= expires {
+        Vec::new()
+    } else {
+        let mut questions=db.prepare("SELECT 'd'||d.id FROM decisions d JOIN cycle_jobs j ON j.id=d.task WHERE j.series=?1 AND d.answer IS NULL AND NOT d.superseded ORDER BY d.id")?;
+        questions
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
     let has = |s: &str| pending.iter().any(|j| j["state"] == s);
     let unsettled = has("running") || has("needs_reconciliation");
-    let closed = !matches!(state.as_str(), "active" | "paused");
     let spent = v["charged"] == v["max_runs"];
     let cooldown: bool = db.query_row(
         "SELECT blocked_route IS NOT NULL FROM supervisor",

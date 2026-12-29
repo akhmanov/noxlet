@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, events::append, project::Project, store};
+use crate::{Error, cycle::CLOSED_TASKS, events::append, project::Project, store};
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -210,19 +210,22 @@ pub fn request(
 }
 
 pub fn list(conn: &Connection, id: Option<&str>) -> Result<Vec<Value>, Error> {
-    let mut stmt=conn.prepare(
+    let mut stmt=conn.prepare(&format!(
         "SELECT id,task,generation,revision,instruction,question,options,recommendation,answer,superseded,
             (SELECT member FROM runs WHERE task=decisions.task AND generation=decisions.generation),
-            (SELECT json_group_array(comment ORDER BY id) FROM discussions WHERE decision=decisions.id),gate
-         FROM decisions WHERE (?1 IS NULL AND answer IS NULL AND NOT superseded) OR 'd'||id=?1
+            (SELECT json_group_array(comment ORDER BY id) FROM discussions WHERE decision=decisions.id),gate,
+            task IN ({CLOSED_TASKS}) AS closed
+         FROM decisions WHERE (?1 IS NULL AND answer IS NULL AND NOT superseded AND NOT closed) OR 'd'||id=?1
          ORDER BY id",
-    )?;
+    ))?;
     let rows = stmt.query_map([id], |r| {
         let answer: Option<String> = r.get(8)?;
         let state = if r.get::<_, bool>(9)? {
             "superseded"
         } else if answer.is_some() {
             "resolved"
+        } else if r.get::<_,bool>(13)? {
+            "closed"
         } else {
             "pending"
         };
@@ -283,6 +286,12 @@ pub fn discuss(project: &Project, id: &str, comment: &str) -> Result<Value, Erro
             return Err(Error::new("decision_conflict", "Discussion is closed"));
         }
         let result = show(tx, id)?;
+        if result["state"] == "closed" {
+            return Err(Error::new(
+                "cycle_closed",
+                "This question belongs to a closed grant",
+            ));
+        }
         append(
             tx,
             "decision.discussed",

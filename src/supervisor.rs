@@ -127,7 +127,7 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
         result["queued_deliveries"] = json!(queued);
     }
     result["pending_decisions"] = json!(tx.query_row(
-        "SELECT count(*) FROM decisions WHERE answer IS NULL AND NOT superseded",
+        &format!("SELECT count(*) FROM decisions WHERE answer IS NULL AND NOT superseded AND task NOT IN ({})",crate::cycle::CLOSED_TASKS),
         [],
         |r| r.get::<_, i64>(0)
     )?);

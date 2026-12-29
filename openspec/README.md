@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [close-inactive-cycle-questions](changes/close-inactive-cycle-questions/proposal.md) | Keep expired and cancelled cycle questions out of actionable decision queues. |
 | [read-fragmented-member-requests](changes/read-fragmented-member-requests/proposal.md) | Honor bounded member channel reads across loopback fragments. |
 | [explain-effective-tool-grants](changes/explain-effective-tool-grants/proposal.md) | Match offline tool-access diagnostics to effective startup grants. |
 | [fence-settled-replacements](changes/fence-settled-replacements/proposal.md) | Keep stopped recovery from abandoning a queued linked check. |

@@ -77,6 +77,103 @@ fn create<'a>(limit: &'a str, title: &'a str) -> [&'a str; 13] {
 }
 
 #[test]
+fn closed_grants_do_not_solicit_impossible_answers() {
+    for cancel in [true, false] {
+        let p = Project::new();
+        p.json(&create("4", "ASK"));
+        p.json(&["start"]);
+        p.until(&["status"], |s| s["pending_decisions"] == 1);
+        p.json(&["stop"]);
+        p.json(&["decision", "discuss", "d1", "Check context"]);
+        p.json(&[
+            "task",
+            "--thread",
+            "th1",
+            "--require-approval",
+            "Independent",
+        ]);
+        assert_eq!(p.json(&["status"])["pending_decisions"], 2);
+        if cancel {
+            p.json(&["cycle", "cancel", "c1"]);
+        } else {
+            p.db()
+                .execute_batch("UPDATE series SET expires=unixepoch()-1")
+                .unwrap();
+        }
+        let before = p.json(&["log"]);
+        let status = p.json(&["status"]);
+        assert_eq!(status["pending_decisions"], 1, "{status}");
+        assert_eq!(status["cycles"][0]["operator_required"], false);
+        let pending = p.json(&["decision"]);
+        assert_eq!(pending["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(pending["decisions"][0]["id"], "d2");
+        let detail = p.json(&["decision", "show", "d1"]);
+        assert_eq!(detail["state"], "closed");
+        assert_eq!(detail["discussion"][0], "Check context");
+        assert!(detail["answer"].is_null());
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(["decision", "show", "d1"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success() && text.contains("closed") && !text.contains("decision answer"),
+            "{text}"
+        );
+        failure(
+            p.command(&["decision", "answer", "d1", "alpha"])
+                .output()
+                .unwrap(),
+            "cycle_closed",
+        );
+        failure(
+            p.command(&["decision", "discuss", "d1", "late"])
+                .output()
+                .unwrap(),
+            "cycle_closed",
+        );
+        assert_eq!(p.json(&["log"]), before);
+        p.json(&["decision", "answer", "d2", "reject"]);
+        p.json(&["start"]);
+        let report = p.until(&["cycle", "report", "c1"], |r| {
+            r["reports"]
+                .as_array()
+                .unwrap()
+                .last()
+                .is_some_and(|s| s["kind"] == "final")
+        });
+        p.json(&["stop"]);
+        let snapshots = report["reports"].as_array().unwrap();
+        assert_eq!(snapshots[0]["pending_decisions"], serde_json::json!(["d1"]));
+        assert_eq!(
+            snapshots.last().unwrap()["pending_decisions"],
+            serde_json::json!([])
+        );
+        assert_eq!(p.json(&["report"])["attempts"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn paused_grant_keeps_questions_open_and_cancellation_preserves_answers() {
+    let p = Project::new();
+    p.json(&create("3", "ASK"));
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["pending_decisions"] == 1);
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["cycle", "pause", "c1"])["operator_required"], true);
+    assert_eq!(p.json(&["decision"])["decisions"][0]["state"], "pending");
+    p.json(&["decision", "discuss", "d1", "While paused"]);
+    p.json(&["decision", "answer", "d1", "alpha"]);
+    p.json(&["cycle", "cancel", "c1"]);
+    let detail = p.json(&["decision", "show", "d1"]);
+    assert_eq!(detail["state"], "resolved");
+    assert_eq!(detail["answer"], "alpha");
+}
+
+#[test]
 fn cycle_receipt_is_stable_and_pause_cancel_fence_admission() {
     let p = Project::new();
     let args = create("4", "objective");
