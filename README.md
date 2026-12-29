@@ -90,7 +90,7 @@ Continue in this shell for the next example. For a permanent project, use a shel
 
 **Already have `noxlet.yaml`?** Skip `init`. Run `noxlet team` and `noxlet status` anywhere under the project root. Inspection shows an empty, stopped queue without creating a database. Your first submission creates the queue. Use `--verbose` for details or `--json` for scripts.
 
-**Development build (schema 19):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
+**Upgrading to 0.2.0 (schema 19):** stop older supervisors with their original binary before upgrading. Keep the old state and select a fresh `NOXLET_HOME`. Incompatible databases are refused, never migrated or reset. See [upgrade and rollback](docs/install.md#upgrading-from-010) and [member CLI changes](docs/cli.md#member-delegation).
 
 For a time-limited objective with a shared launch allowance, see [bounded cycles](docs/cli.md#bounded-cycles). A coordinator can choose the next assignment, defer a review or finish early. Local reports do not consume worker launches.
 

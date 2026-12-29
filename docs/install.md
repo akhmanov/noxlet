@@ -1,5 +1,16 @@
 # Install a Noxlet binary locally
 
+## Upgrading from 0.1.0
+
+**Stop each project's supervisor with the old executable before upgrading.** Keep that binary, its configuration and a backup of the stopped state. Noxlet 0.2.0 uses SQLite schema 19 and refuses 0.1.0 queues (schema 16). There is no automatic conversion or reset.
+
+1. Select a fresh home, for example `export NOXLET_HOME="$HOME/.noxlet-0.2"`, and use it consistently in each shell.
+2. If you used the 0.1.0 starter, remove `permissions: {delegate: [editor], communicate: [editor]}` from `team.author` in `noxlet.yaml`. This keeps both members text-only. `init` preserves existing YAML. Text-only workers cannot hold outbound permissions in 0.2.0.
+3. If you need delegation, choose a trusted coordinator with `tools: project` and update its instructions to use the [member CLI](https://github.com/akhmanov/noxlet/blob/v0.2.0/docs/cli.md#member-delegation). JSON in model output is now ordinary text. Project tools run as your local user.
+4. Run `noxlet config validate` and `noxlet doctor`, then review trust and provider setup again.
+
+To roll back, stop the new supervisor and restore the old executable, configuration and `NOXLET_HOME` together.
+
 ## Homebrew
 
 On Apple Silicon, Linux ARM64 or Linux x86-64, the [tap](https://github.com/akhmanov/homebrew-tap) installs the matching prebuilt binary and verifies its SHA-256. No Rust build is needed.
@@ -32,7 +43,7 @@ Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. 
 In a new directory containing the archive and matching checksum, set `archive` to its actual filename. Run the following in a shell, replacing the example name as needed. Stop if any command fails.
 
 ```sh
-archive=noxlet-0.1.0-aarch64-apple-darwin.tar.gz
+archive=noxlet-0.2.0-aarch64-apple-darwin.tar.gz
 if command -v sha256sum >/dev/null; then
   sha256sum -c "$archive.sha256"
 else
@@ -42,7 +53,7 @@ tar -xzf "$archive" &&
 "./${archive%.tar.gz}/noxlet" --version
 ```
 
-Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. The published 0.1.0 uses SQLite schema 16. The development build requires schema 19; use fresh state and retain the previous binary and state for rollback. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
+Check that the version matches the filename. For an upgrade, follow the [state and rollback instructions](#upgrading-from-010) before replacing the old executable.
 
 ```sh
 mkdir -p "$HOME/.local/bin" &&
