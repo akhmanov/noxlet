@@ -6,6 +6,7 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
+| [show-recovery-disposition](changes/show-recovery-disposition/proposal.md) | Distinguish accepted replacements from unresolved failures in status and task lists. |
 | [recover-autonomous-execution](changes/recover-autonomous-execution/proposal.md) | Scoped child recovery, bounded retry and actionable escalation. |
 | [show-thread-task-scope](changes/show-thread-task-scope/evidence.md) | L11 first local candidate: identify a task note in a discussion. Awaiting integration. |
 | [show-decision-task-source](changes/show-decision-task-source/evidence.md) | L11 cumulative local candidate: task sources in verbose decision inventory. Awaiting integration. |
