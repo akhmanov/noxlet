@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, events::append, project::Project, store};
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub title: String,
@@ -63,22 +63,20 @@ pub fn record_member(
     tx: &Transaction<'_>,
     c: &crate::jobs::Claim,
     record: &Record,
+    supersedes: Option<&str>,
 ) -> Result<Value, Error> {
-    let existing = tx.query_row(
-        "SELECT id FROM records WHERE task=?1 AND generation=?2 AND title=?3 AND reason=?4 AND alternatives=?5",
-        params![c.task,c.generation,record.title,record.reason,json!(record.alternatives).to_string()],
-        |r|r.get::<_,i64>(0),
-    ).optional()?;
-    if let Some(id) = existing {
-        return record_show(tx, &format!("r{id}"));
-    }
+    let old = if let Some(id) = supersedes {
+        Some(tx.query_row("SELECT id FROM records a WHERE 'r'||id=?1 AND author=?2 AND thread=?3 AND NOT EXISTS(SELECT 1 FROM records WHERE supersedes=a.id)",params![id,c.assignment.name,c.thread],|r|r.get(0)).optional()?.ok_or_else(||Error::new("decision_conflict","Expected your own current decision in this discussion"))?)
+    } else {
+        None
+    };
     insert(
         tx,
         record,
         &c.assignment.name,
         Some(c.task),
         Some(c.thread),
-        None,
+        old,
         Some(c.generation),
     )
 }
@@ -256,6 +254,17 @@ pub fn show(conn: &Connection, id: &str) -> Result<Value, Error> {
         .ok_or_else(|| Error::new("decision_not_found", "Unknown decision"))
 }
 
+pub fn add_path(db: &Connection, d: &mut Value) -> Result<(), Error> {
+    let (member, parent): (String, Option<i64>) = db.query_row(
+        "SELECT member,parent FROM jobs WHERE 't'||id=?1",
+        [d["task_id"].as_str().unwrap()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    d["assignee"] = json!(member);
+    d["parent"] = json!(parent.map(|n| format!("t{n}")));
+    Ok(())
+}
+
 pub fn discuss(project: &Project, id: &str, comment: &str) -> Result<Value, Error> {
     if comment.trim().is_empty() || comment.contains(char::is_control) || comment.len() > 4096 {
         return Err(Error::new(
@@ -303,7 +312,7 @@ pub fn answer(project: &Project, id: &str, answer: &str) -> Result<Value, Error>
         .query_row(
             "UPDATE decisions SET answer=?2 WHERE 'd'||id=?1 AND answer IS NULL AND NOT superseded
          AND EXISTS(SELECT 1 FROM jobs t WHERE t.id=decisions.task AND t.state='waiting'
-                    AND t.generation=decisions.generation AND t.title=decisions.instruction)
+                     AND t.generation=decisions.generation AND t.instruction=decisions.instruction)
          RETURNING task",
             params![id, answer],
             |r| r.get(0),

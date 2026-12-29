@@ -1,0 +1,2 @@
+# Preserve reviewed unified diffs byte-for-byte, including empty context lines.
+openspec/changes/*/candidate.patch -text whitespace=-blank-at-eol

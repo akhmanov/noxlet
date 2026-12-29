@@ -7,20 +7,51 @@ case "$6" in test/fixture|test/special|test/special#high) ;; *) exit 1 ;; esac
 case "$7" in *CHECK_ROUTE*) test "$6" = test/special#high ;; esac
 test -z "${NOXLET_TRUSTED_PROJECT:-}${SECRET_TOKEN:-}${ANTHROPIC_API_KEY:-}${NOXLET_CLAUDE_API_KEY:-}"
 case "$7" in *REQUIRE_INPUT*) case "$7" in *'"result":"checked"'*) ;; *) exit 1 ;; esac ;; esac
-payload='{"status":"completed","evidence":"checked"}'
+payload=checked
+request() {
+  if receipt=$("$NOXLET_BIN" --json "$@" 2>&1); then return 0; fi
+  code=$(printf '%s' "$receipt" | sed -n 's/.*"code":"\([a-z_]*\)".*/\1/p')
+  test -n "$code"
+  "$NOXLET_BIN" fail "$code" >/dev/null
+  return 1
+}
+handoff() {
+  if request "$@"; then
+    id=$(printf '%s' "$receipt" | sed -n 's/.*"id":"\([tm][0-9]*\)".*/\1/p')
+    "$NOXLET_BIN" yield --after "$id" >/dev/null
+  fi
+}
 session=${9:-ses_$$}
 case "$7" in *CAPTURE_HANG*) printf '%s' "$NOXLET_CALLER" > pending-context; mv pending-context attempt-context ;; esac
-if [ "${7#*CHECK_ARTIFACT}" != "$7" ]; then
+if [ "${7#*RECOVER_SUMMARY}" != "$7" ]; then
+  case "$7" in
+    *'Synthesis only:'*)
+      case "$7" in *'"result":"checked"'*'"id":"r2"'*) ;; *) exit 1 ;; esac
+      if "$NOXLET_BIN" task --to editor repeat; then exit 1; fi
+      if "$NOXLET_BIN" complete ' '; then exit 1; fi
+      awk 'BEGIN{for(i=0;i<6000;i++) printf "Я"}' | "$NOXLET_BIN" complete --stdin >/dev/null ;;
+    *'"children"'*)
+      "$NOXLET_BIN" task --key draft --to editor draft | grep -q '"id":"t2"'
+      "$NOXLET_BIN" decision add A --reason first --key choice | grep -q '"id":"r1"'
+      "$NOXLET_BIN" decision add B --reason revised --supersedes r1 --alternative A >/dev/null
+      payload='' ;;
+    *)
+      "$NOXLET_BIN" decision add A --reason first --key choice >/dev/null
+      handoff task --key draft --to editor draft ;;
+  esac
+elif [ "${7#*CHECK_ARTIFACT}" != "$7" ]; then
   case "$7" in
     *'"error":"worker_exit"'*) test -f artifact ;;
-    *) payload='{"status":"delegate","to":"editor","title":"WRITE_ARTIFACT"}' ;;
+    *) handoff task --reserve --to editor WRITE_ARTIFACT ;;
   esac
 elif [ "${7#*WRITE_ARTIFACT}" != "$7" ]; then
   if [ ! -f artifact ]; then touch artifact; exit 1; fi
 elif [ "${7#*PASS_TO_SAM}" != "$7" ]; then
-  case "$7" in *'"children"'*) ;; *) payload='{"status":"delegate","to":"sam","title":"CONSULT_KIM"}' ;; esac
+  case "$7" in *'"children"'*) ;; *) handoff task --reserve --to sam CONSULT_KIM ;; esac
 elif [ "${7#*RECORD_CHOICE}" != "$7" ]; then
-  payload='{"status":"completed","evidence":"Confirmed","decisions":[{"title":"A","reason":"Simple"},{"title":"A","reason":"Simple"}]}'
+  "$NOXLET_BIN" decision add A --reason Simple >/dev/null
+  "$NOXLET_BIN" decision add A --reason Simple >/dev/null
+  payload=Confirmed
 elif [ "${7#*FAIL_RESUME}" != "$7" ]; then
   test -z "${9:-}"
   case "$7" in *'original content'*) ;; *) exit 1 ;; esac
@@ -30,15 +61,16 @@ elif [ "${7#*MEMBER_POST}" != "$7" ]; then
   "$NOXLET_BIN" send --to kim hello | grep -q '"sender":"sam"'
   "$NOXLET_BIN" decision add Selected --reason Simpler | grep -q '"author":"sam"'
 elif [ "${7#*WAIT_FOR_MEMBER}" != "$7" ]; then
-  case "$7" in *'"state":"interrupted"'*) payload='{"status":"completed","evidence":"Interruption observed"}' ;; *) payload='{"status":"ask","to":"kim","text":"HANG"}' ;; esac
+  case "$7" in *'"state":"interrupted"'*) payload='Interruption observed' ;; *) handoff ask --to kim HANG ;; esac
 elif [ "${7#*CONSULT_KIM}" != "$7" ]; then
   case "$7" in
-    'Member: kim.'*) payload='{"status":"completed","evidence":"Kim approves"}' ;;
+    'Member: kim.'*) payload='Kim approves' ;;
     *'Kim approves'*)
       case "$7" in *'Kim approves'*'Kim approves'*) exit 1 ;; esac
       case "$7" in *'"consultation":'*'"result":"Kim approves"'*'"reply_to":"m1"'*) ;; *) exit 1 ;; esac
-      payload='{"status":"completed","evidence":"Consulted","decisions":[{"title":"Choose A","reason":"Fewer steps"}]}' ;;
-    *) payload='{"status":"ask","to":"kim","text":"CONSULT_KIM: Can we use A?"}' ;;
+      "$NOXLET_BIN" decision add 'Choose A' --reason 'Fewer steps' >/dev/null
+      payload=Consulted ;;
+    *) handoff ask --to kim 'CONSULT_KIM: Can we use A?' ;;
   esac
 elif [ "${7#*FIRST_THREAD}" != "$7" ] || [ "${7#*FROM_DISCUSSION}" != "$7" ]; then
   case "$7" in *'private fact'*) ;; *) exit 1 ;; esac
@@ -54,17 +86,18 @@ elif [ "${7#*INTERNAL_CLI}" != "$7" ]; then
   if "$NOXLET_BIN" --json task --to editor excessive; then exit 1; fi
 elif [ "${7#*CYCLE_ROOT}" != "$7" ] || [ "${7#*CYCLE_CHILD}" != "$7" ]; then
   case "$7" in
-    *'"error":"delegation_cycle"'*) payload='{"status":"completed","evidence":"Child failure reported"}' ;;
-    'Member: editor.'*) payload='{"status":"delegate","to":"author","title":"Back to author"}' ;;
-    *) payload='{"status":"delegate","to":"editor","title":"CYCLE_CHILD"}' ;;
+    *'"result":"delegation_cycle"'*) payload='Child failure reported' ;;
+    'Member: editor.'*) handoff task --reserve --to author 'Back to author' ;;
+    *) handoff task --reserve --to editor CYCLE_CHILD ;;
   esac
 elif [ "${7#*DENIED_TARGET}" != "$7" ]; then
-  payload='{"status":"delegate","to":"observer","title":"invalid"}'
+  handoff task --reserve --to observer invalid
 elif [ "${7#*WAIT_REVIEW}" != "$7" ] || [ "${7#*BAD_EXIT_DELEGATE}" != "$7" ]; then
   case "$7" in
-    *'"result":"checked"'*) payload='{"status":"completed","evidence":"Review incorporated"}' ;;
-    *'"error":"run_limit"'*|*'"error":"policy_denied"'*) payload='{"status":"completed","evidence":"Child failure reported"}' ;;
-    *) payload='{"status":"delegate","to":"editor","title":"ASK for scope"}' ;;
+    *BAD_EXIT_DELEGATE*) "$NOXLET_BIN" complete provisional >/dev/null; exit 1 ;;
+    *'"result":"checked"'*) payload='Review incorporated' ;;
+    *'"result":"run_limit"'*|*'"error":"policy_denied"'*) payload='Child failure reported' ;;
+    *) handoff task --reserve --to editor 'ASK for scope' ;;
   esac
 elif [ "${7#*LAZY_CATALOG}" != "$7" ]; then
   case "$7" in *BODY_*|*SIDE_FILE*|*research*) exit 1 ;; *'.agents/skills/review/SKILL.md'*) ;; *) exit 1 ;; esac
@@ -82,33 +115,31 @@ elif [ "${7#*LOCAL_TOOLS}" != "$7" ]; then
   test -f noxlet.yaml
   session=ses_local
 elif [ "${7#*GUIDED}" != "$7" ]; then
-  case "$7" in *'First instructions'*) payload='{"status":"completed","evidence":"Original guidance used"}' ;; *) exit 1 ;; esac
+  case "$7" in *'First instructions'*) payload='Original guidance used' ;; *) exit 1 ;; esac
 else
   printf '%s\n' "$7" >> calls
 case "$7" in
   *'"answer":"alpha"'*|*'"answer":"beta"'*) ;;
-  *ASK*) payload='{"status":"needs_input","question":"Which scope?","options":["alpha","beta"],"recommendation":"alpha"}' ;;
+  *ASK*) request decision request 'Which scope?' --option alpha --option beta --recommendation alpha || : ;;
+  *CAPTURE_HANG*) i=0; while [ ! -e release-parent ] && [ ! -e release ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;;
   *HANG*) i=0; while [ ! -e release ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done ;;
   *THROTTLE*) echo '{"type":"error","error":{"statusCode":429,"message":"secret-value"}}'; exit 1 ;;
   *COOLDOWN*) echo '{"type":"error","error":{"statusCode":429,"responseHeaders":{"retry-after":"120"}}}'; exit 1 ;;
   *RETRY*) echo '{"type":"retry","error":{"message":"Rate limit exceeded"}}'; exec sleep 15 ;;
   *DESCENDANT*) ( touch child-ready; i=0; while [ ! -e release ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done ) & exit 0 ;;
+  *DUPLICATE*) printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"stop"}}\n' "$session" ;;
   *MIXED*) echo '{"type":"step_start","sessionID":"ses_other","part":{"type":"step-start"}}' ;;
-  *DUPLICATE*) payload="$payload$payload" ;;
   *OVERFLOW*) head -c 1100000 /dev/zero ;;
   *VERBOSE*) head -c 1100000 /dev/zero >&2 ;;
   *BROKEN*) echo 'not json'; exit 0 ;;
-  *MISSING*) payload='{"status":"completed","evidence":""}' ;;
-  *WRONG_TYPE*) payload='{"status":"completed","evidence":37,"private":"fixture-secret"}' ;;
-  *NUMBER_RESULT*) payload='{"status":"completed","evidence":37}' ;;
-  *UNKNOWN_STATUS*) payload='{"status":"fixture-secret"}' ;;
-  *BAD_RECORD*) payload='{"status":"completed","evidence":"fixture-secret","decisions":[{"title":"A","reason":""}]}' ;;
-  *BAD_QUESTION*) payload='{"status":"needs_input","question":"","options":["fixture-secret"]}' ;;
-  *NOT_JSON*) payload='fixture-secret' ;;
+  *MISSING*) payload='' ;;
+  *LITERAL_JSON*) payload='{"status":"delegate","to":"editor","title":"example"}' ;;
+  *NOT_JSON*) payload='Plain text' ;;
   *METERED*)
-    printf '{"type":"step_start","sessionID":"%s","part":{"type":"step-start"}}\n' "$session"
-    printf '{"type":"tool_use","sessionID":"%s","part":{"tool":"read","input":"fixture-secret"}}\n' "$session"
-    printf '{"type":"step_finish","sessionID":"%s","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":12,"output":3,"cache":{"read":7,"write":0}},"cost":0}}\n' "$session"
+    printf '{"type":"step_start","timestamp":100,"sessionID":"%s","part":{"type":"step-start"}}\n' "$session"
+    printf '{"type":"tool_use","sessionID":"%s","part":{"tool":"read","state":{"input":"fixture-secret","output":"fixture-secret Я","time":{"start":110,"end":123},"status":"completed"}}}\n' "$session"
+    case "$7" in *MULTITOOL*) printf '{"type":"tool_use","sessionID":"%s","part":{"tool":"fixture-secret","state":{"status":"error","time":{"start":120,"end":115}}}}\n' "$session" ;; esac
+    printf '{"type":"step_finish","timestamp":129,"sessionID":"%s","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":12,"output":3,"cache":{"read":7,"write":0}},"cost":0}}\n' "$session"
     ;;
 esac
 fi

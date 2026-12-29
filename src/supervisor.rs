@@ -57,10 +57,10 @@ pub fn backlog(project: &Project) -> Result<Vec<store::Task>, Error> {
 }
 
 pub fn status(project: &Project) -> Result<Value, Error> {
-    snapshot(project, false)
+    snapshot(project, false, false)
 }
 
-pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
+pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value, Error> {
     let mut db = store::reader(project)?;
     let tx = db.transaction()?;
     let mut result = tx.query_row(
@@ -104,6 +104,23 @@ pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
         }
         result[key] = counts;
     }
+    if verbose {
+        let mut stmt = tx.prepare(
+            "SELECT id,thread,delivery,member FROM jobs
+             WHERE delivery IS NOT NULL AND state='queued' ORDER BY id",
+        )?;
+        let queued = stmt
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": format!("x{}", r.get::<_, i64>(0)?),
+                    "thread": format!("th{}", r.get::<_, i64>(1)?),
+                    "message": format!("m{}", r.get::<_, i64>(2)?),
+                    "member": r.get::<_, String>(3)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        result["queued_deliveries"] = json!(queued);
+    }
     result["pending_decisions"] = json!(tx.query_row(
         "SELECT count(*) FROM decisions WHERE answer IS NULL AND NOT superseded",
         [],
@@ -128,16 +145,33 @@ pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
     }
     result["workers"] = json!(workers);
     if details {
-        result["questions"] = json!(crate::decisions::list(&tx, None)?);
-        let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title FROM jobs
+        let mut questions = crate::decisions::list(&tx, None)?;
+        for item in &mut questions {
+            crate::decisions::add_path(&tx, item)?;
+        }
+        result["questions"] = json!(questions);
+        let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title,thread FROM jobs
             WHERE state IN ('failed','needs_reconciliation','interrupted','rejected') OR (state='running' AND NOT ?1)
             ORDER BY state='needs_reconciliation' OR state='running' DESC,id DESC")?;
-        let issues=stmt.query_map([live],|r|{
-            let prefix=if r.get::<_,Option<i64>>(1)?.is_some(){"x"}else{"t"};
-            let state:String=r.get(3)?;
-            Ok(json!({"id":format!("{prefix}{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(2)?,
-                "state":if state=="running"{"needs_reconciliation"}else{&state},"error":r.get::<_,Option<String>>(4)?,"title":r.get::<_,String>(5)?}))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let issues = stmt
+            .query_map([live], |r| {
+                let delivery: Option<i64> = r.get(1)?;
+                let prefix = if delivery.is_some() { "x" } else { "t" };
+                let state: String = r.get(3)?;
+                let mut issue = json!({
+                    "id": format!("{prefix}{}", r.get::<_, i64>(0)?),
+                    "member": r.get::<_, String>(2)?,
+                    "state": if state == "running" { "needs_reconciliation" } else { &state },
+                    "error": r.get::<_, Option<String>>(4)?,
+                    "title": r.get::<_, String>(5)?,
+                });
+                if let Some(message) = delivery.filter(|_| verbose && state == "failed") {
+                    issue["thread"] = json!(format!("th{}", r.get::<_, i64>(6)?));
+                    issue["message"] = json!(format!("m{message}"));
+                }
+                Ok(issue)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         result["issues"] = json!(issues);
     }
     Ok(result)
@@ -181,9 +215,10 @@ pub fn control(project: &Project, target: &str) -> Result<Value, Error> {
     status(project)
 }
 
-pub fn start(project: &Project, profile: &str) -> Result<Value, Error> {
+pub fn start(project: &Project, profile: &str, trace: bool) -> Result<Value, Error> {
     let mut child = Command::new(env::current_exe()?)
         .args(["start", "--foreground", "--json"])
+        .args(trace.then_some("--trace"))
         .env(BACKGROUND, "1")
         .env("NOXLET_TRUSTED_PROJECT", &project.root)
         .env("NOXLET_PROFILE", profile)
@@ -227,7 +262,7 @@ pub fn start(project: &Project, profile: &str) -> Result<Value, Error> {
     ))
 }
 
-pub fn run(project: &Project, profile: &str) -> Result<(), Error> {
+pub fn run(project: &Project, profile: &str, trace: bool) -> Result<(), Error> {
     let background = env::var_os(BACKGROUND).is_some();
     if background {
         nix::unistd::setsid()
@@ -369,7 +404,9 @@ pub fn run(project: &Project, profile: &str) -> Result<(), Error> {
             };
             let (runtime, route, profile, closing) = (&runtime, route, profile, closing.as_ref());
             active.push(
-                scope.spawn(move || execute(project, runtime, route, profile, closing, claim)),
+                scope.spawn(move || {
+                    execute(project, runtime, route, profile, closing, claim, trace)
+                }),
             );
         }
         for handle in active {
@@ -404,6 +441,7 @@ fn execute(
     profile: &str,
     closing: &AtomicBool,
     claim: jobs::Claim,
+    trace: bool,
 ) -> Result<(), Error> {
     let _entered = runtime.enter();
     let mut db = store::writer(project)?;
@@ -445,23 +483,27 @@ fn execute(
     } else {
         None
     };
-    let channel = if restricted {
+    let mut channel = if restricted {
         None
     } else {
-        match crate::collaboration::Channel::new() {
+        match crate::collaboration::Channel::new(trace) {
             Ok(c) => Some(c),
             Err(_) => return finish(&mut db, Outcome::Failed("channel_failed")),
         }
     };
-    let Ok((child, prompt_bytes)) = route.spawn(
+    let (child, prompt_bytes, prompt_trace) = match route.spawn(
         project,
         &claim,
         &dir,
-        model,
         resume.as_deref(),
         channel.as_ref(),
-    ) else {
-        return finish(&mut db, Outcome::Failed("launch_failed"));
+        trace,
+    ) {
+        Ok(pair) => pair,
+        Err(e) if e.code == "context_limit" => {
+            return finish(&mut db, Outcome::Failed("context_limit"));
+        }
+        Err(_) => return finish(&mut db, Outcome::Failed("launch_failed")),
     };
     jobs::launched(
         &mut db,
@@ -469,12 +511,19 @@ fn execute(
         child.id().unwrap(),
         prompt_bytes,
         resume.is_some(),
+        prompt_trace,
     )?;
     let (stop, cancel) = oneshot::channel();
-    let handle = runtime.spawn(worker::observe(child, cancel, route.claude, restricted));
+    let handle = runtime.spawn(worker::observe(
+        child,
+        cancel,
+        route.claude,
+        restricted,
+        trace,
+    ));
     let mut drain = None;
     while !handle.is_finished() {
-        if let Some(channel) = &channel
+        if let Some(channel) = &mut channel
             && !closing.load(Ordering::Acquire)
         {
             channel.serve(&mut db, &project.team, &claim, || {
@@ -489,7 +538,10 @@ fn execute(
         }
         thread::sleep(TICK);
     }
-    drop(channel);
+    let commands = trace.then(|| {
+        let counts = channel.and_then(|c| c.commands).unwrap_or_default().counts;
+        json!(counts).to_string()
+    });
     let (mut outcome, session, mut usage) =
         runtime
             .block_on(handle)
@@ -507,10 +559,11 @@ fn execute(
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "INSERT INTO observations(task,generation,adapter,member,route,elapsed_ms,input_tokens,output_tokens,cost)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO observations(task,generation,adapter,member,route,elapsed_ms,input_tokens,output_tokens,cost,step_trace,command_trace)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![claim.task,claim.generation,claim.assignment.agent.adapter,claim.assignment.name,
-            model,started.elapsed().as_millis() as i64,usage.input,usage.output,usage.cost],
+            model,started.elapsed().as_millis() as i64,usage.input,usage.output,usage.cost,
+            usage.detail.map(|steps|json!(steps).to_string()),commands],
     )?;
     append(
         &tx,

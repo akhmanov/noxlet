@@ -28,13 +28,14 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
 
 fn validate(conn: &Connection) -> Result<(), Error> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version == 16
+    if version == 18
         && conn.query_row(
-            "SELECT count(*)=19 FROM sqlite_schema WHERE (type='table' AND name IN (
+            "SELECT count(*)=22 FROM sqlite_schema WHERE (type='table' AND name IN ('waits','receipts',
             'supervisor','jobs','runs','events','decisions','threads','participants','posts',
             'dependencies','schedules','records','discussions','preferences','cooldowns',
             'routes','agent_sessions','observations'))
             OR (type='view' AND name='eligible_jobs')
+            OR (type='trigger' AND name='mark_requeue')
             OR (type='index' AND name='pending_question')",
             [],
             |r| r.get::<_, bool>(0),
@@ -125,6 +126,8 @@ pub struct Task {
     pub generation: i64,
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
@@ -139,6 +142,7 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: format!("t{}", row.get::<_, i64>(0)?),
         title: row.get(1)?,
+        body: row.get(12)?,
         state: row.get(2)?,
         evidence: row.get(3)?,
         error: row.get(4)?,
@@ -147,15 +151,17 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
         member: row.get(7)?,
         generation: row.get(8)?,
         parent: row.get::<_, Option<i64>>(9)?.map(|t| format!("t{t}")),
-        blocked_by: row.get::<_, Option<String>>(10)?.into_iter().collect(),
+        blocked_by: serde_json::from_str(&row.get::<_, String>(10)?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
         every_minutes: row.get(11)?,
     })
 }
 const TASKS:&str="SELECT j.id,j.title,j.state,j.evidence,j.error,j.assignment,j.thread,j.member,j.generation,j.parent,
- (SELECT (CASE WHEN delivery IS NULL THEN 't' ELSE 'x' END)||id FROM jobs WHERE id=j.waiting_for),s.minutes
+ (SELECT json_group_array((CASE WHEN w.delivery IS NULL THEN 't' ELSE 'x' END)||w.id ORDER BY w.id) FROM waits JOIN jobs w ON w.id=target WHERE task=j.id),s.minutes,j.body
  FROM jobs j LEFT JOIN schedules s ON s.original=j.id WHERE j.delivery IS NULL";
 
 pub struct Intake<'a> {
+    pub body: Option<String>,
     pub every: Option<u32>,
     pub after: &'a [String],
     pub approval: bool,
@@ -168,11 +174,9 @@ pub fn enqueue(
     thread: Option<&str>,
     options: Intake<'_>,
 ) -> Result<Task, Error> {
-    if title.trim().is_empty() || title.len() > 8192 || title.contains(char::is_control) {
-        return Err(Error::new(
-            "invalid_title",
-            "Use a single line of up to 8192 bytes",
-        ));
+    crate::member::check_text("title", title, 2048, false)?;
+    if let Some(body) = &options.body {
+        crate::member::check_text("body", body, 32768, true)?;
     }
     let mut step = project.team.recipient(to)?;
     if options.after.len() > 8 {
@@ -189,7 +193,7 @@ pub fn enqueue(
             Some(id) => crate::conversation::thread_id(tx, id)?,
             None => crate::conversation::create(tx, title)?,
         };
-        let id = insert_task(tx, &project.team, title, &step, th)?;
+        let id = insert_task(tx, &project.team, title, options.body.as_deref(), &step, th)?;
         for dep in options.after {
             if tx.execute(
                 "INSERT OR IGNORE INTO dependencies SELECT ?1,id FROM jobs
@@ -204,6 +208,11 @@ pub fn enqueue(
             }
         }
         if options.approval {
+            let instruction: String =
+                tx.query_row("SELECT instruction FROM jobs WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })?;
+            let title = instruction.as_str();
             tx.execute("UPDATE jobs SET approval=1 WHERE id=?1", [id])?;
             tx.execute("INSERT INTO runs(task,generation,revision,route,state,member) VALUES(?1,0,?2,'','waiting',?3)",params![id,crate::decisions::revision(title),step.name])?;
             crate::decisions::approval(tx, id, 0, title)?;
@@ -223,12 +232,13 @@ fn insert_task(
     tx: &rusqlite::Transaction<'_>,
     team: &crate::team::Team,
     title: &str,
+    body: Option<&str>,
     step: &Step,
     th: i64,
 ) -> Result<i64, Error> {
     tx.execute(
-        "INSERT INTO jobs(title,assignment,thread,max_runs,max_depth) VALUES(?1,?2,?3,?4,?5)",
-        params![title, step, th, team.max_runs, team.max_depth],
+        "INSERT INTO jobs(title,assignment,thread,max_runs,max_depth,body) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![title, step, th, team.max_runs, team.max_depth,body],
     )?;
     let id = tx.last_insert_rowid();
     crate::conversation::join(tx, th, &step.name)?;
@@ -241,12 +251,12 @@ fn insert_task(
 }
 pub fn wake_due(tx: &rusqlite::Transaction<'_>, team: &crate::team::Team) -> Result<(), Error> {
     let due=tx.query_row(
-        "SELECT s.original,j.title,j.assignment,j.thread FROM schedules s JOIN jobs j ON j.id=s.last
+        "SELECT s.original,j.title,j.assignment,j.thread,j.body FROM schedules s JOIN jobs j ON j.id=s.last
          WHERE s.due<=unixepoch() AND j.state='done' ORDER BY s.due LIMIT 1",
-        [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Step>(2)?,r.get::<_,i64>(3)?)),
+        [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Step>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?)),
     ).optional()?;
-    if let Some((original, title, step, thread)) = due {
-        let id = insert_task(tx, team, &title, &step, thread)?;
+    if let Some((original, title, step, thread, body)) = due {
+        let id = insert_task(tx, team, &title, body.as_deref(), &step, thread)?;
         tx.execute(
             "UPDATE schedules SET last=?2,due=unixepoch()+60*minutes WHERE original=?1",
             [original, id],
@@ -268,14 +278,29 @@ pub fn unschedule(project: &Project, id: &str) -> Result<Value, Error> {
     })
 }
 pub fn backlog(conn: &Connection) -> Result<Vec<Task>, Error> {
-    let mut stmt = conn.prepare(&format!("{TASKS} ORDER BY j.id"))?;
+    visible_tasks(conn, None, None)
+}
+pub fn visible_tasks(
+    conn: &Connection,
+    caller: Option<i64>,
+    id: Option<&str>,
+) -> Result<Vec<Task>, Error> {
+    let mut stmt = conn.prepare(&format!("{TASKS} AND (?1 IS NULL OR j.id=?1 OR j.parent=?1 OR j.id IN (SELECT prerequisite FROM dependencies WHERE task=?1)) AND (?2 IS NULL OR 't'||j.id=?2) ORDER BY j.id"))?;
     let mut tasks = stmt
-        .query_map([], read_task)?
+        .query_map(params![caller, id], read_task)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for task in &mut tasks {
         task.blocked_by.extend(blockers(conn, &task.id)?);
     }
     Ok(tasks)
+}
+pub fn prerequisites(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
+    let mut stmt = db.prepare(
+        "SELECT 't'||prerequisite FROM dependencies WHERE 't'||task=?1 ORDER BY prerequisite",
+    )?;
+    Ok(stmt
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 fn blockers(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
     let mut stmt=db.prepare("SELECT 't'||j.id FROM dependencies d JOIN jobs j ON j.id=d.prerequisite WHERE 't'||d.task=?1 AND j.state<>'done' ORDER BY j.id")?;
@@ -316,7 +341,7 @@ fn summarize(mut row: Value, runs: &[&Value]) -> Value {
     row
 }
 
-fn usage(attempts: &[Value]) -> (Vec<Value>, Vec<Value>) {
+pub fn usage(attempts: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let mut members = BTreeMap::new();
     let mut requests = BTreeMap::new();
     for a in attempts.iter().filter(|a| a["launch_acknowledged"] == true) {
@@ -348,8 +373,8 @@ fn usage(attempts: &[Value]) -> (Vec<Value>, Vec<Value>) {
     (members, requests)
 }
 
-fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
-    // Schema 16 recorded failure codes on terminal events, not on runs. Never
+pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
+    // The runtime records failure codes on terminal events, not on runs. Never
     // borrow a job's current error for an earlier generation.
     let mut stmt = db.prepare(
         "WITH details AS (
@@ -450,6 +475,7 @@ pub fn recover(
     id: &str,
     generation: Option<i64>,
     confirmed: bool,
+    synthesis: bool,
 ) -> Result<Value, Error> {
     if !exists(project)? {
         return Err(Error::new("retry_conflict", "No work has been queued"));
@@ -473,7 +499,7 @@ pub fn recover(
             return Err(conflict());
         }
         if tx.execute(
-            "UPDATE runs SET state='interrupted' WHERE task=?1 AND generation=?2 AND state IN ('running','launching','needs_reconciliation')",
+            "UPDATE runs SET state='interrupted',intent=NULL WHERE task=?1 AND generation=?2 AND state IN ('running','launching','needs_reconciliation')",
             params![task, attempt],
         )? != 1 {return Err(conflict());}
         "interrupted"
@@ -487,11 +513,23 @@ pub fn recover(
                 "The request has no remaining calls",
             ));
         }
-        tx.execute("UPDATE jobs SET retry_base=generation WHERE id=?1", [task])?;
+        if synthesis
+            && !tx.query_row(
+                "SELECT delivery IS NULL AND error='invalid_result' FROM jobs WHERE id=?1",
+                [task],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::new(
+                "retry_conflict",
+                "Synthesis requires a failed final result",
+            ));
+        }
+        tx.execute("UPDATE jobs SET synthesis=?2,retry_base=CASE WHEN ?2 THEN retry_base ELSE generation END WHERE id=?1", params![task,synthesis])?;
         "queued"
     };
     tx.execute(
-        "UPDATE jobs SET state=?2,error=NULL WHERE id=?1",
+        "UPDATE jobs SET state=?2,error=NULL,evidence=NULL WHERE id=?1",
         params![task, next],
     )?;
     if next == "interrupted" {

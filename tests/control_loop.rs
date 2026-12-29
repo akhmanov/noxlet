@@ -116,6 +116,306 @@ fn human_views_keep_context_without_raw_json_or_terminal_escapes_in_pipes() {
     assert_eq!(p.json(&["team", "--verbose"]), p.json(&["team"]));
 }
 
+#[test]
+fn verbose_status_inventories_only_queued_deliveries() {
+    let p = Project::new();
+    let show = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let heading = "Queued deliveries";
+    assert!(!show(&["status", "--verbose"]).contains(heading));
+
+    for title in ["Book swap", "Reading club", "Poetry night", "Author talk"] {
+        p.json(&["thread", title]);
+    }
+    for (thread, recipient, body) in [
+        ("th1", "", "Room A confirmed."),
+        ("th2", "sam", "Check the Friday date before printing."),
+        ("th3", "", "Room B confirmed."),
+        ("th4", "", "Date under discussion."),
+        ("th2", "sam", "Check the time too."),
+        ("th3", "sam", "Check the venue."),
+    ] {
+        if recipient.is_empty() {
+            p.json(&["send", "--thread", thread, body]);
+        } else {
+            p.json(&["send", "--thread", thread, "--to", recipient, body]);
+        }
+    }
+    let inventory = |text: &str| {
+        text.lines()
+            .skip_while(|line| *line != heading)
+            .skip(1)
+            .map(str::trim)
+            .take_while(|line| line.starts_with('x'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let base = [
+        "x1 · th2 · m2 · @sam",
+        "x2 · th2 · m5 · @sam",
+        "x3 · th3 · m6 · @sam",
+    ];
+    let verbose = show(&["status", "--verbose"]);
+    assert!(verbose.contains("Deliveries: 3 queued"), "{verbose}");
+    assert_eq!(
+        inventory(&verbose),
+        base,
+        "missing queued delivery pointers:\n{verbose}"
+    );
+
+    p.json(&["task", "Queued task distractor"]);
+    p.json(&["send", "--thread", "th4", "--to", "kim", "Finished body"]);
+    // Seed a completed delivery without starting a supervisor.
+    assert_eq!(
+        p.db()
+            .execute(
+                "UPDATE jobs SET state='done' WHERE id=5 AND delivery IS NOT NULL",
+                []
+            )
+            .unwrap(),
+        1
+    );
+    p.json(&["send", "--thread", "th3", "--to", "sam,kim", "Fan-out body"]);
+    for _ in 0..3 {
+        p.json(&["send", "--thread", "th2", "--to", "sam", "Queued body"]);
+    }
+
+    let status = p.json(&["status"]);
+    let report = p.json(&["report"]);
+    let log = p.json(&["log"]);
+    assert_eq!(status["supervisor"], "stopped");
+    assert_eq!(status["tasks"]["queued"], 1);
+    assert_eq!(status["deliveries"]["done"], 1);
+    assert_eq!(status["deliveries"]["queued"], 8);
+    assert_eq!(p.json(&["status", "--verbose"]), status);
+    assert!(status.get("queued_deliveries").is_none());
+    assert!(!show(&["status"]).contains(heading));
+
+    let verbose = show(&["status", "--verbose"]);
+    assert_eq!(
+        inventory(&verbose),
+        [
+            base[0],
+            base[1],
+            base[2],
+            "x6 · th3 · m8 · @kim",
+            "x7 · th3 · m8 · @sam",
+            "x8 · th2 · m9 · @sam",
+            "x9 · th2 · m10 · @sam",
+            "x10 · th2 · m11 · @sam",
+        ],
+        "{verbose}"
+    );
+    for excluded in [
+        "Reading club",
+        "Check the Friday",
+        "Finished body",
+        "Fan-out body",
+        "Queued body",
+    ] {
+        assert!(
+            !verbose.contains(excluded),
+            "unexpected {excluded}:\n{verbose}"
+        );
+    }
+    assert_eq!(show(&["status", "--verbose"]), verbose);
+    assert_eq!(p.json(&["status"]), status);
+    assert_eq!(p.json(&["report"]), report);
+    assert_eq!(p.json(&["log"]), log);
+}
+
+#[test]
+fn verbose_status_shows_only_current_failed_delivery_sources() {
+    let p = Project::new();
+    let show = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let empty = show(&["status", "--verbose"]);
+    assert!(empty.contains("Deliveries: none"));
+    assert!(!empty.contains(" · th") && !empty.contains("Queued deliveries"));
+
+    for title in ["Books", "Music", "Sports"] {
+        p.json(&["thread", title, "--with", "sam"]);
+    }
+    p.json(&["send", "--thread", "th1", "Operator note"]);
+    p.json(&["start"]);
+    for (thread, body) in [
+        ("th3", "WRITE_ARTIFACT"),
+        ("th2", "BAD_EXIT"),
+        ("th1", "BAD_EXIT"),
+    ] {
+        failure(
+            p.command(&["ask", "--thread", thread, "--to", "sam", body])
+                .output()
+                .unwrap(),
+            "delivery_failed",
+        );
+    }
+    p.json(&["stop"]);
+    p.json(&["task", "retry", "x1"]);
+    p.json(&["start"]);
+    p.json(&["wait", "m2"]);
+    p.json(&["stop"]);
+
+    p.json(&["task", "Failed task distractor"]);
+    p.json(&["send", "--thread", "th3", "--to", "sam", "Interrupted body"]);
+    assert_eq!(
+        p.db()
+            .execute(
+                "UPDATE jobs SET state=CASE WHEN delivery IS NULL THEN 'failed' ELSE 'interrupted' END,
+                 error='fixture_diagnostic' WHERE id IN (4,5)",
+                [],
+            )
+            .unwrap(),
+        2
+    );
+
+    let inspect = || {
+        let status = p.json(&["status"]);
+        let report = p.json(&["report"]);
+        let log = p.json(&["log"]);
+        let verbose = show(&["status", "--verbose"]);
+        assert_eq!(show(&["status", "--verbose"]), verbose);
+        assert_eq!(p.json(&["status", "--verbose"]), status);
+        assert_eq!(p.json(&["report"]), report);
+        assert_eq!(p.json(&["log"]), log);
+        verbose
+    };
+    let a = inspect();
+    let issue_rows = |text: &str| {
+        text.lines()
+            .filter(|line| line.contains("worker_exit") || line.contains("fixture_diagnostic"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let interrupted = "x5 · @sam · interrupted  fixture_diagnostic";
+    let task = "t4 · @sam · failed  fixture_diagnostic";
+    let first = "x3 · @sam · failed  worker_exit";
+    let second = "x2 · @sam · failed  worker_exit";
+    assert_eq!(
+        issue_rows(&show(&["status"])),
+        [interrupted, task, first, second]
+    );
+    assert_eq!(
+        issue_rows(&a),
+        [
+            interrupted,
+            task,
+            &format!("{first} · th1 · m4"),
+            &format!("{second} · th2 · m3"),
+        ],
+        "verbose status must link each failed delivery to its own source"
+    );
+    for excluded in [
+        "x1 ·",
+        "WRITE_ARTIFACT",
+        "BAD_EXIT",
+        "Interrupted body",
+        "Books",
+        "Music",
+        "Sports",
+    ] {
+        assert!(!a.contains(excluded), "unexpected {excluded}");
+    }
+
+    p.json(&["task", "retry", "x2"]);
+    let b = inspect();
+    assert_eq!(
+        issue_rows(&b),
+        [interrupted, task, &format!("{first} · th1 · m4")]
+    );
+    assert!(b.lines().any(|line| line.trim() == "x2 · th2 · m3 · @sam"));
+}
+
+#[test]
+fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let p = Project(tempfile::tempdir_in(scratch).unwrap());
+    p.json(&["init"]);
+    let text = |id: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("HOME", p.0.path().join("user"))
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(["task", "show", id])
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    assert_eq!(p.json(&["task", "Draft the brief"])["id"], "t1");
+    assert_eq!(p.json(&["task", "Draft the brief"])["id"], "t2");
+    assert_eq!(
+        p.json(&["task", "--after", "t2", "Review the brief"])["id"],
+        "t3"
+    );
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 3);
+    let completed = p.json(&["task", "show", "t3"]);
+    assert_eq!(p.json(&["stop"])["supervisor"], "stopped");
+    assert_eq!(p.json(&["task", "show", "t3"]), completed);
+    assert_eq!(completed["evidence"], "checked");
+    assert_eq!(completed["generation"], 1);
+    assert_eq!(completed["blocked_by"], serde_json::json!([]));
+    let completed_text = text("t3");
+    assert!(!completed_text.contains("Blocked by:"), "{completed_text}");
+
+    for id in 4..=10 {
+        assert_eq!(p.json(&["task", "Other work"])["id"], format!("t{id}"));
+    }
+    assert_eq!(
+        p.json(&["task", "--after", "t10,t3", "Follow up"])["id"],
+        "t11"
+    );
+    let partial = p.json(&["task", "show", "t11"]);
+    assert_eq!(partial["blocked_by"], serde_json::json!(["t10"]));
+    let partial_text = text("t11");
+    assert!(partial_text.lines().any(|line| line == "Blocked by: t10"));
+
+    let empty = p.json(&["task", "show", "t2"]);
+    assert!(!text("t2").contains("Prerequisites:"));
+
+    assert_eq!(
+        (
+            &completed["prerequisites"],
+            completed_text
+                .lines()
+                .find(|line| line.starts_with("Prerequisites:")),
+        ),
+        (&serde_json::json!(["t2"]), Some("Prerequisites: t2")),
+        "completed review must still identify the exact draft it declared"
+    );
+    assert_eq!(partial["prerequisites"], serde_json::json!(["t3", "t10"]));
+    assert!(
+        partial_text
+            .lines()
+            .any(|line| line == "Prerequisites: t3, t10")
+    );
+    assert_eq!(empty["prerequisites"], serde_json::json!([]));
+}
+
 struct Project(tempfile::TempDir);
 
 impl Project {
@@ -762,7 +1062,7 @@ fn worker_cannot_repeat_questions_without_bound() {
         p.json(&["decision", "answer", id, "more"]);
     }
     p.until(&["task", "list"], |b| {
-        b["tasks"][0]["error"] == "attempt_limit"
+        b["tasks"][0]["evidence"] == "attempt_limit" && b["tasks"][0]["state"] == "failed"
     });
     assert_eq!(p.json(&["status"])["pending_decisions"], 0);
 }
@@ -783,30 +1083,33 @@ fn worker_rejects_mixed_sessions_duplicate_results_and_unbounded_output() {
         "mixed-session usage is not attributable"
     );
     assert!(report["attempts"][2]["tool_calls"].is_null());
-    assert_eq!(tasks["tasks"][1]["error"], "payload_json");
+    assert_eq!(tasks["tasks"][1]["error"], "invalid_output");
     assert_eq!(tasks["tasks"][2]["error"], "output_limit");
 }
 
 #[test]
-fn payload_failure_codes_never_echo_content_or_create_effects() {
+fn model_text_is_content_and_never_creates_effects() {
     let p = Project::new();
     let cases = [
-        ("NOT_JSON", "payload_json"),
-        ("UNKNOWN_STATUS", "payload_status"),
-        ("WRONG_TYPE", "payload_schema"),
-        ("NUMBER_RESULT", "payload_schema"),
-        ("MISSING", "payload_evidence"),
-        ("BAD_RECORD", "payload_decisions"),
-        ("BAD_QUESTION", "payload_question"),
+        ("MISSING", "invalid_result"),
         ("NOT_JSON BAD_EXIT", "worker_exit"),
     ];
     for (title, _) in cases {
         p.json(&["task", title]);
     }
+    p.json(&["task", "LITERAL_JSON"]);
+    p.json(&["task", "NOT_JSON"]);
     p.json(&["start"]);
-    p.until(&["status"], |s| s["tasks"]["failed"] == cases.len());
+    p.until(&["status"], |s| {
+        s["tasks"]["failed"] == cases.len() && s["tasks"]["done"] == 2
+    });
     let report = p.json(&["report"]);
-    assert_eq!(report["tasks"].as_array().unwrap().len(), cases.len());
+    assert_eq!(report["tasks"].as_array().unwrap().len(), cases.len() + 2);
+    assert_eq!(
+        report["tasks"][2]["result"],
+        r#"{"status":"delegate","to":"editor","title":"example"}"#
+    );
+    assert_eq!(report["tasks"][3]["result"], "Plain text");
     for (i, (_, code)) in cases.iter().enumerate() {
         assert_eq!(report["tasks"][i]["error"], *code);
         assert_eq!(report["attempts"][i]["error"], *code);
@@ -820,6 +1123,105 @@ fn payload_failure_codes_never_echo_content_or_create_effects() {
     for value in [report, p.json(&["log"])] {
         assert!(!value.to_string().contains("fixture-secret"));
     }
+}
+
+#[test]
+fn traced_report_separates_steps_prompts_commands_and_missing_measurements() {
+    let p = Project::new();
+    p.json(&["task", "METERED_PARTIAL MULTITOOL confidential Я"]);
+    p.json(&["task", "BROKEN"]);
+    p.json(&["start", "--trace"]);
+    p.until(&["status"], |s| {
+        s["tasks"]["done"] == 1 && s["tasks"]["failed"] == 1
+    });
+    p.json(&["stop"]);
+    p.json(&["task", "plain"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    p.json(&["stop"]);
+    let normal = p.json(&["report"]);
+    let report = p.json(&[
+        "report",
+        "--steps",
+        "--prompts",
+        "--commands",
+        "--efficiency",
+    ]);
+    let a = &report["attempts"][0];
+    assert_eq!(a["steps"][0]["tools"][0]["category"], "read");
+    assert_eq!(a["steps"][0]["tools"][0]["elapsed_ms"], 13);
+    assert_eq!(
+        a["steps"][0]["tools"][0]["output_bytes"],
+        "fixture-secret Я".len()
+    );
+    assert_eq!(a["steps"][0]["elapsed_ms"], 29);
+    assert_eq!(a["steps"][0]["input_tokens"], 12);
+    assert_eq!(a["steps"][1]["input_tokens"], 6);
+    assert_eq!(a["steps"][0]["cache_read_tokens"], 7);
+    assert!(a["steps"][1]["cache_read_tokens"].is_null());
+    let bytes: u64 = a["prompt"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(normal["attempts"][0]["prompt_bytes"], bytes);
+    assert!(a["queue_ms"].is_number());
+    assert!(report["attempts"][1]["steps"].is_null());
+    assert!(report["attempts"][2]["prompt"].is_null());
+    assert_eq!(report["efficiency"]["traced"], 2);
+    assert_eq!(report["efficiency"]["launches"], 3);
+    assert_eq!(report["efficiency"]["failed"], 1);
+    assert_eq!(report["efficiency"]["step_runs"], 1);
+    assert_eq!(report["efficiency"]["steps"], 2);
+    assert_eq!(report["efficiency"]["tools"]["other"]["errors"], 1);
+    assert!(a["steps"][0]["tools"][1]["elapsed_ms"].is_null());
+    assert_eq!(report["efficiency"]["tools"]["read"]["calls"], 1);
+    assert!(!report.to_string().contains("confidential"));
+    assert!(!report.to_string().contains("fixture-secret"));
+    assert_eq!(normal, p.json(&["report"]));
+    assert!(normal["attempts"][0].get("prompt").is_none());
+    let log = p.json(&["log"]).to_string();
+    assert!(!log.contains("fixture-secret") && !log.contains("role_and_skill"));
+    let raw: String = p
+        .db()
+        .query_row(
+            "SELECT step_trace FROM observations WHERE task=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!raw.contains("fixture-secret"));
+}
+
+#[test]
+fn traced_compaction_counts_only_inline_results_and_scopes_deliveries() {
+    let p = Project::new();
+    for title in ["One", "Two", "Three"] {
+        p.json(&["task", title]);
+    }
+    p.db()
+        .execute(
+            "UPDATE jobs SET state='done', evidence=?1",
+            ["Я".repeat(15000)],
+        )
+        .unwrap();
+    p.json(&["task", "--after", "t1,t2,t3", "Review"]);
+    p.json(&["send", "--to", "kim", "note"]);
+    p.json(&["start", "--trace"]);
+    p.until(&["status"], |s| {
+        s["tasks"]["done"] == 4 && s["deliveries"]["done"] == 1
+    });
+    p.json(&["stop"]);
+    let v = p.json(&["report", "--task", "t4", "--prompts"]);
+    let a = &v["attempts"][0];
+    assert_eq!(a["references"], 3);
+    assert_eq!(a["inline_result_bytes"], 0);
+    assert!(a["prompt"]["prerequisites"].as_u64().unwrap() < 1024);
+    let v = p.json(&["report", "--task", "x5", "--steps", "--member", "kim"]);
+    assert_eq!(v["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(v["attempts"][0]["root"], "x5");
+    assert_eq!(v["attempts"][0]["steps"][0]["input_tokens"], 6);
 }
 
 #[test]
@@ -871,13 +1273,18 @@ fn aborted_measurement_cannot_publish_partial_usage_or_success() {
         )
         .unwrap();
     p.json(&["task", "METERED"]);
-    p.json(&["start"]);
+    p.json(&["start", "--trace"]);
     p.until(&["status"], |s| s["supervisor"] == "stopped");
     let r = p.json(&["report"]);
     assert_eq!(r["tasks"][0]["state"], "needs_reconciliation");
     assert!(r["attempts"][0]["steps"].is_null());
     assert!(r["attempts"][0]["input_tokens"].is_null());
     assert_eq!(r["requests"][0]["runs"], 1);
+    let partial = p.json(&["report", "--efficiency", "--commands", "--steps"]);
+    assert_eq!(partial["efficiency"]["measured"], 0);
+    assert!(partial["efficiency"]["worker_ms"].is_null());
+    assert!(partial["attempts"][0]["steps"].is_null());
+    assert!(partial["attempts"][0]["commands"].is_null());
 }
 
 #[test]
@@ -1024,7 +1431,7 @@ fn profile_denial_and_restricted_tool_output() {
 #[test]
 fn restricted_task_cannot_gain_tools_on_restart() {
     let p = Project::new();
-    p.json(&["task", "--to", "quiet", "ASK"]);
+    p.json(&["task", "--to", "quiet", "--require-approval", "text only"]);
     assert!(
         p.command(&["start"])
             .env("NOXLET_PROFILE", "no-tools")
@@ -1035,7 +1442,7 @@ fn restricted_task_cannot_gain_tools_on_restart() {
     );
     p.until(&["status"], |s| s["pending_decisions"] == 1);
     p.json(&["stop"]);
-    p.json(&["decision", "answer", "d1", "alpha"]);
+    p.json(&["decision", "answer", "d1", "approve"]);
     p.json(&["start"]);
     p.until(&["status"], |s| s["tasks"]["done"] == 1);
     assert!(!p.0.path().join("calls").exists());

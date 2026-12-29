@@ -1,0 +1,17 @@
+# Continuous flow
+
+1. Restore the [objective](OBJECTIVES.md), open [initiatives](../backlog/README.md), current [changes](../../openspec/README.md) and the trial's task, thread and decision receipts. Check actual files and report before acting. Reassess after new evidence, a release, a failure or a change in capacity.
+2. Triage observations before opening work. Address loss, duplicate execution and unauthorized effects first, then strategic blockers and demonstrated user value. Agree on a small testable outcome. No useful work? Name the next observation or review point and wait.
+3. Start with one change, one writer and one slot. Use direct assignments for known work, `--after` for successful prerequisites, consultations for advice and delegation when the next step depends on judgment. A `done` result can still report a blocking finding. Inspect it before accepting or advancing.
+4. CTO owns technical disposition. Test and review the identical candidate independently. Fix blockers, then recheck the corrected revision. CPO judges the original scenario. Record readiness, integration, publication and measured impact separately. Never infer one from another.
+5. COO compares the next similar assignment against this one. Track wall time, launches, quality, rework, failures and outside assistance. Keep, reverse or continue the experiment with a reason. Curate durable learning into its owning document or skill.
+
+Use only authorized local subscription profiles. Agree a total launch ceiling and deadline with the operator up front. Count roots, children, replies, resumptions, failures and retries once each. Reserve enough to verify work. If the next phase cannot fit, a route throttles or ownership is uncertain, stop admission and state the condition for resumption. Never infer quota from reported cost. Reconcile incomplete effects before retry. Additional writers require independent work, isolated worktrees, reviewer capacity and an integration order.
+
+Leads can inspect current work via the member CLI. The operator supplies trial limits and initiates phases today. Use known dependencies and bounded assignments before considering recurring calls. The intended progression is scheduled and event triggers, custom events, state conditions and external inputs. Revisit only when a measured dependency justifies it. See the [operator runbook](../../skills/company-operator/SKILL.md).
+
+## One wait for two ready checks
+
+When neither answer can change the other brief, check `status` for room for both workers, your return and remaining acceptance checks. Stay within the operator's separate allowance. Issue two separately labeled `task --to MEMBER --key KEY` assignments with distinct keys. Use the actual receipts in one `yield --after t2,t3` and end the turn. Match each result to its ID, brief and revision on return. Hold on missing evidence, failures or dissent requiring resolution. If a submission is uncertain, inspect receipts and replay only the identical keyed request when necessary. Preserve any confirmed child if the other is refused.
+
+Never wait to fill a pair, combine contexts or overlap writers. Keep sequential review for dependent, ambiguous or high-consequence steps. Revert on lost attribution or lower quality. [L09](../../openspec/changes/observe-agent-execution/l09/results.md) measured short independent pairs on one slot; engineering handoffs need their own evaluation.

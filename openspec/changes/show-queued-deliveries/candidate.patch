@@ -1,0 +1,230 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 1162e46..4a5b786 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -42,11 +42,14 @@ Inspection does not initialize project state. The first accepted task, message,
+ | `noxlet start --foreground` / `noxlet start` | Supervise in foreground / return after background readiness. |
+ | `noxlet pause` / `noxlet resume` / `noxlet stop` | Suspend admission / reopen admission / drain and stop. |
+ | `noxlet status` / `noxlet worker list` | Show actual supervisor state, task counts, pending decisions and current workers. |
++| `noxlet status --verbose` | Also list every queued message delivery with its `xN`, `thN`, `mN` and `@recipient`, without message content. |
+ | `noxlet decision` / `noxlet decision show <id>` | List pending questions / inspect context, scope, options and resolution. |
+ | `noxlet decision answer <id> <answer>` | Commit one human answer, even while stopped. |
+ | `noxlet decision subscribe [--after <seq>]` | Follow decision events until interrupted. |
+ | `noxlet log --follow [--after <seq>]` | Follow all committed project events. |
+ 
++The verbose status inventory uses the same snapshot as the delivery count and lists pointers in numeric delivery ID order. It appears only in human operator output and is omitted when empty. Queued describes current state; it does not indicate dispatch order, eligibility or authorization to start work.
++
+ `NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. The development schema is 17. Keep schema 16 queues with their original binary for rollback. Repeating `init` preserves current state and configuration. Stop older supervisors with their original binary before editing configuration and use a fresh `NOXLET_HOME` for a new queue. No schema conversion or automatic reset is available. Replace `agents` with `team`, `--agent` with `--to` and `max_workers` with `limits.concurrency`.
+ 
+ Titles and answers must be nonempty single lines without control characters. `decision discuss d1 "Comment"` adds context without answering. Only the explicit answer reaches the worker. A changed instruction requires fresh guidance; `decision show` retains previous answers and identifies the requester. A competing or stale answer fails with `decision_conflict`.
+diff --git a/src/cli.rs b/src/cli.rs
+index 09930de..e22bb9b 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -902,7 +902,7 @@ impl Cli {
+                 });
+             }
+             Command::Status => {
+-                let state = supervisor::snapshot(&project, !self.json)?;
++                let state = supervisor::snapshot(&project, !self.json, !self.json && self.verbose)?;
+                 if self.json {
+                     println!("{state}");
+                 } else {
+diff --git a/src/supervisor.rs b/src/supervisor.rs
+index fa5da8a..07b209c 100644
+--- a/src/supervisor.rs
++++ b/src/supervisor.rs
+@@ -57,10 +57,10 @@ pub fn backlog(project: &Project) -> Result<Vec<store::Task>, Error> {
+ }
+ 
+ pub fn status(project: &Project) -> Result<Value, Error> {
+-    snapshot(project, false)
++    snapshot(project, false, false)
+ }
+ 
+-pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
++pub fn snapshot(project: &Project, details: bool, queued_deliveries: bool) -> Result<Value, Error> {
+     let mut db = store::reader(project)?;
+     let tx = db.transaction()?;
+     let mut result = tx.query_row(
+@@ -104,6 +104,23 @@ pub fn snapshot(project: &Project, details: bool) -> Result<Value, Error> {
+         }
+         result[key] = counts;
+     }
++    if queued_deliveries {
++        let mut stmt = tx.prepare(
++            "SELECT id,thread,delivery,member FROM jobs
++             WHERE delivery IS NOT NULL AND state='queued' ORDER BY id",
++        )?;
++        let queued = stmt
++            .query_map([], |r| {
++                Ok(json!({
++                    "id": format!("x{}", r.get::<_, i64>(0)?),
++                    "thread": format!("th{}", r.get::<_, i64>(1)?),
++                    "message": format!("m{}", r.get::<_, i64>(2)?),
++                    "member": r.get::<_, String>(3)?,
++                }))
++            })?
++            .collect::<rusqlite::Result<Vec<_>>>()?;
++        result["queued_deliveries"] = json!(queued);
++    }
+     result["pending_decisions"] = json!(tx.query_row(
+         "SELECT count(*) FROM decisions WHERE answer IS NULL AND NOT superseded",
+         [],
+diff --git a/src/ui.rs b/src/ui.rs
+index 18906be..77b28ea 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -1044,6 +1044,23 @@ impl Ui {
+                 },
+             );
+         }
++        let queued = rows(&s["queued_deliveries"]);
++        if self.verbose && !queued.is_empty() {
++            self.heading("Queued deliveries");
++            for delivery in queued {
++                self.line(
++                    2,
++                    "",
++                    &format!(
++                        "{} · {} · {} · @{}",
++                        text(&delivery["id"]),
++                        text(&delivery["thread"]),
++                        text(&delivery["message"]),
++                        text(&delivery["member"]),
++                    ),
++                );
++            }
++        }
+         let workers = rows(&s["workers"]);
+         if let Some(c) = config {
+             let count = c["team"].as_object().unwrap().len();
+diff --git a/tests/control_loop.rs b/tests/control_loop.rs
+index e631c4d..1b15ad4 100644
+--- a/tests/control_loop.rs
++++ b/tests/control_loop.rs
+@@ -116,6 +116,124 @@ fn human_views_keep_context_without_raw_json_or_terminal_escapes_in_pipes() {
+     assert_eq!(p.json(&["team", "--verbose"]), p.json(&["team"]));
+ }
+ 
++#[test]
++fn verbose_status_inventories_only_queued_deliveries() {
++    let p = Project::new();
++    let show = |args: &[&str]| {
++        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
++            .current_dir(p.0.path())
++            .env_clear()
++            .env("HOME", p.0.path().join("user"))
++            .env("NOXLET_HOME", p.0.path().join("state"))
++            .args(args)
++            .output()
++            .unwrap();
++        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
++        String::from_utf8(out.stdout).unwrap()
++    };
++    let heading = "Queued deliveries";
++    assert!(!show(&["status", "--verbose"]).contains(heading));
++
++    for title in ["Book swap", "Reading club", "Poetry night", "Author talk"] {
++        p.json(&["thread", title]);
++    }
++    for (thread, recipient, body) in [
++        ("th1", "", "Room A confirmed."),
++        ("th2", "sam", "Check the Friday date before printing."),
++        ("th3", "", "Room B confirmed."),
++        ("th4", "", "Date under discussion."),
++        ("th2", "sam", "Check the time too."),
++        ("th3", "sam", "Check the venue."),
++    ] {
++        if recipient.is_empty() {
++            p.json(&["send", "--thread", thread, body]);
++        } else {
++            p.json(&["send", "--thread", thread, "--to", recipient, body]);
++        }
++    }
++    let inventory = |text: &str| {
++        text.lines()
++            .skip_while(|line| *line != heading)
++            .skip(1)
++            .map(str::trim)
++            .take_while(|line| line.starts_with('x'))
++            .map(str::to_owned)
++            .collect::<Vec<_>>()
++    };
++    let base = [
++        "x1 · th2 · m2 · @sam",
++        "x2 · th2 · m5 · @sam",
++        "x3 · th3 · m6 · @sam",
++    ];
++    let verbose = show(&["status", "--verbose"]);
++    assert!(verbose.contains("Deliveries: 3 queued"), "{verbose}");
++    assert_eq!(
++        inventory(&verbose),
++        base,
++        "missing queued delivery pointers:\n{verbose}"
++    );
++
++    p.json(&["task", "Queued task distractor"]);
++    p.json(&["send", "--thread", "th4", "--to", "kim", "Finished body"]);
++    // Seed a completed delivery without starting a supervisor.
++    assert_eq!(
++        p.db()
++            .execute(
++                "UPDATE jobs SET state='done' WHERE id=5 AND delivery IS NOT NULL",
++                []
++            )
++            .unwrap(),
++        1
++    );
++    p.json(&["send", "--thread", "th3", "--to", "sam,kim", "Fan-out body"]);
++    for _ in 0..3 {
++        p.json(&["send", "--thread", "th2", "--to", "sam", "Queued body"]);
++    }
++
++    let status = p.json(&["status"]);
++    let report = p.json(&["report"]);
++    let log = p.json(&["log"]);
++    assert_eq!(status["supervisor"], "stopped");
++    assert_eq!(status["tasks"]["queued"], 1);
++    assert_eq!(status["deliveries"]["done"], 1);
++    assert_eq!(status["deliveries"]["queued"], 8);
++    assert_eq!(p.json(&["status", "--verbose"]), status);
++    assert!(status.get("queued_deliveries").is_none());
++    assert!(!show(&["status"]).contains(heading));
++
++    let verbose = show(&["status", "--verbose"]);
++    assert_eq!(
++        inventory(&verbose),
++        [
++            base[0],
++            base[1],
++            base[2],
++            "x6 · th3 · m8 · @kim",
++            "x7 · th3 · m8 · @sam",
++            "x8 · th2 · m9 · @sam",
++            "x9 · th2 · m10 · @sam",
++            "x10 · th2 · m11 · @sam",
++        ],
++        "{verbose}"
++    );
++    for excluded in [
++        "Reading club",
++        "Check the Friday",
++        "Finished body",
++        "Fan-out body",
++        "Queued body",
++    ] {
++        assert!(
++            !verbose.contains(excluded),
++            "unexpected {excluded}:\n{verbose}"
++        );
++    }
++    assert_eq!(show(&["status", "--verbose"]), verbose);
++    assert_eq!(p.json(&["status"]), status);
++    assert_eq!(p.json(&["report"]), report);
++    assert_eq!(p.json(&["log"]), log);
++}
++
+ #[test]
+ fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
+     let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch");

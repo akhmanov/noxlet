@@ -220,7 +220,7 @@ fn group_send_rolls_back_when_event_insert_fails() {
 fn a_revoked_ancestor_cannot_leave_queued_consultations_authorized() {
     let p = Project::new();
     let file = p.0.path().join("noxlet.yaml");
-    let yaml = "team:\n  lead: {instructions: Assign, permissions: {delegate: [sam]}}\n  sam: {instructions: Ask,permissions: {communicate: [kim]}}\n  kim: {instructions: Reply}";
+    let yaml = "team:\n  lead: {instructions: Assign, tools: project, permissions: {delegate: [sam]}}\n  sam: {instructions: Ask, tools: project, permissions: {communicate: [kim]}}\n  kim: {instructions: Reply}";
     fs::write(&file, yaml).unwrap();
     p.json(&["task", "--to", "lead", "PASS_TO_SAM"]);
     p.db().execute_batch("CREATE TRIGGER pause_consult AFTER INSERT ON posts WHEN NEW.kind='question' BEGIN UPDATE supervisor SET state='paused'; END;").unwrap();
@@ -387,11 +387,11 @@ fn delivery_without_a_saved_session_rebuilds_context_and_never_uses_another_thre
 #[test]
 fn child_and_consultation_share_a_single_request_limit() {
     let p = Project::new();
-    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {max_runs_per_task: 2}\nteam:\n  sam: {instructions: Consult, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {max_runs_per_task: 2}\nteam:\n  sam: {instructions: Consult, tools: project, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
     p.json(&["task", "CONSULT_KIM"]);
     p.json(&["start"]);
     let b = p.until(&["task", "show", "t1"], |b| b["state"] == "failed");
-    assert_eq!(b["error"], "run_limit");
+    assert_eq!(b["evidence"], "run_limit");
     assert_eq!(
         p.json(&["thread", "show", "th1"])["messages"],
         serde_json::json!([])
@@ -401,7 +401,7 @@ fn child_and_consultation_share_a_single_request_limit() {
 #[test]
 fn thread_wait_reports_an_interrupted_delivery_and_survives_lost_owner() {
     let p = Project::new();
-    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nteam:\n  sam: {instructions: Consult, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer, tools: project}").unwrap();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nteam:\n  sam: {instructions: Consult, tools: project, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer, tools: project}").unwrap();
     p.json(&["task", "WAIT_FOR_MEMBER"]);
     let mut owner = p.stream(&["start", "--foreground"]);
     p.until(&["status"], |s| {
@@ -456,7 +456,7 @@ case "$1" in
 --help) echo '--bare --print --output-format --tools --strict-mcp-config --model --effort --resume'; exit ;;
 esac
 case "$*" in *--resume*) exit 1 ;; *'original note'*) ;; *) exit 1 ;; esac
-echo '{"type":"result","subtype":"success","is_error":false,"session_id":"abcd1234-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"context retained\"}"}'
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"abcd1234-1234-1234-1234-123456789abc","result":"context retained"}'
 "#).unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     p.json(&["ask", "follow up"]);
@@ -674,7 +674,7 @@ test "$8 $9 ${10} ${11}" = '--model opus --effort high'
 test -z "${NOXLET_CALLER:-}${SECRET_TOKEN:-}"
 test "${ANTHROPIC_API_KEY:-}" = fixture-only
 case "$*" in *FAIL_CLAUDE*) echo '{"type":"result","subtype":"success","is_error":true,"result":"ignore"}'; exit ;; esac
-echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"{\"status\":\"completed\",\"evidence\":\"design ready\"}","usage":{"input_tokens":42,"output_tokens":6,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}'
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"design ready","usage":{"input_tokens":42,"output_tokens":6,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}'
 "#).unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     p.json(&["task", "--to", "writer", "copy"]);
@@ -927,7 +927,7 @@ fn scheduled_assignment_fires_once_and_can_be_cancelled() {
 #[test]
 fn member_question_yields_and_resumes_with_a_record() {
     let p = Project::new();
-    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {concurrency: 1, max_runs_per_task: 3}\nteam:\n  sam: {instructions: Consult Kim, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
+    fs::write(p.0.path().join("noxlet.yaml"),"default_member: sam\nlimits: {concurrency: 1, max_runs_per_task: 3}\nteam:\n  sam: {instructions: Consult Kim, tools: project, permissions: {communicate: [kim]}}\n  kim: {instructions: Answer}").unwrap();
     p.json(&["task", "CONSULT_KIM"]);
     p.json(&["start"]);
     let b = p.until(&["task", "show", "t1"], |b| {

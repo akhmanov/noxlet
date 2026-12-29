@@ -15,6 +15,8 @@ CREATE TABLE posts(
 CREATE INDEX conversation ON posts(thread,id);
 CREATE TABLE jobs(
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+    queued_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec')*1000 AS INTEGER)),
+    body TEXT, instruction TEXT GENERATED ALWAYS AS (title || coalesce(char(10) || body,'')) VIRTUAL,
     thread INTEGER NOT NULL REFERENCES threads, delivery INTEGER REFERENCES posts, subscribed INTEGER NOT NULL DEFAULT 0,
     assignment TEXT NOT NULL CHECK(json_valid(assignment)),
     member TEXT GENERATED ALWAYS AS (assignment->>'name') STORED,
@@ -22,14 +24,22 @@ CREATE TABLE jobs(
     generation INTEGER NOT NULL DEFAULT 0, retry_base INTEGER NOT NULL DEFAULT 0,
     evidence TEXT, error TEXT,
     parent INTEGER REFERENCES jobs(id), root INTEGER REFERENCES jobs(id), parent_generation INTEGER,
-    waiting_for INTEGER REFERENCES jobs(id), depth INTEGER NOT NULL DEFAULT 0,
+    depth INTEGER NOT NULL DEFAULT 0, synthesis INTEGER NOT NULL DEFAULT 0,
     max_runs INTEGER NOT NULL DEFAULT 20, max_depth INTEGER NOT NULL DEFAULT 5,
     UNIQUE(delivery,member),
     FOREIGN KEY(parent,parent_generation) REFERENCES runs(task,generation),
     CHECK((parent IS NULL)=(parent_generation IS NULL)), CHECK(parent IS NULL OR parent<id)
 );
 CREATE INDEX task_tree ON jobs(root);
+CREATE TRIGGER mark_requeue AFTER UPDATE OF state ON jobs WHEN NEW.state='queued' AND OLD.state<>'queued'
+BEGIN
+    UPDATE jobs SET queued_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE id=NEW.id;
+END;
 CREATE INDEX task_children ON jobs(parent,parent_generation);
+CREATE TABLE waits(task INTEGER REFERENCES jobs, target INTEGER PRIMARY KEY REFERENCES jobs);
+CREATE TABLE receipts(task INTEGER REFERENCES jobs, revision TEXT NOT NULL, operation TEXT NOT NULL,
+    key TEXT NOT NULL, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
+    PRIMARY KEY(task,revision,operation,key));
 CREATE TABLE dependencies(task INTEGER REFERENCES jobs, prerequisite INTEGER REFERENCES jobs, PRIMARY KEY(task,prerequisite), CHECK(prerequisite<task));
 CREATE TABLE schedules(original INTEGER PRIMARY KEY REFERENCES jobs, last INTEGER NOT NULL REFERENCES jobs, minutes INTEGER NOT NULL, due INTEGER NOT NULL);
 CREATE TABLE records(
@@ -39,7 +49,9 @@ CREATE TABLE records(
 );
 CREATE TABLE runs(
     task INTEGER NOT NULL REFERENCES jobs(id), generation INTEGER NOT NULL, revision TEXT NOT NULL,
-    route TEXT NOT NULL, state TEXT NOT NULL, member TEXT NOT NULL, pid INTEGER, session TEXT,
+    route TEXT NOT NULL, state TEXT NOT NULL, member TEXT NOT NULL, pid INTEGER, session TEXT, intent TEXT,
+    resume_reserved INTEGER NOT NULL DEFAULT 0,
+    queue_ms INTEGER, retry INTEGER NOT NULL DEFAULT 0, prompt_trace TEXT,
     PRIMARY KEY(task,generation)
 );
 CREATE TABLE decisions(
@@ -57,9 +69,10 @@ CREATE TABLE agent_sessions(scope TEXT PRIMARY KEY NOT NULL, session TEXT UNIQUE
 CREATE TABLE observations(
     id INTEGER PRIMARY KEY, task INTEGER, generation INTEGER, adapter TEXT NOT NULL,
     member TEXT NOT NULL, route TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
-    input_tokens INTEGER, output_tokens INTEGER, cost REAL
+    input_tokens INTEGER, output_tokens INTEGER, cost REAL,
+    step_trace TEXT, command_trace TEXT, UNIQUE(task,generation)
 );
 CREATE VIEW eligible_jobs AS SELECT j.* FROM jobs j WHERE NOT EXISTS(
     SELECT 1 FROM dependencies d JOIN jobs p ON d.prerequisite=p.id WHERE d.task=j.id AND p.state<>'done') AND NOT EXISTS(
     SELECT 1 FROM runs WHERE member=j.member AND state IN ('launching','running'));
-PRAGMA user_version=16;
+PRAGMA user_version=18;

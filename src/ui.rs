@@ -422,6 +422,9 @@ impl Ui {
             self.field("Profile", p);
         }
         self.heading("Collaboration");
+        if m["permissions"]["inspect_project"] == true {
+            self.field("Inspection", "project-wide");
+        }
         for (key, label) in [("delegate", "Delegate"), ("communicate", "Communicate")] {
             let names = people(&m["permissions"][key]);
             self.field(label, if names.is_empty() { "none" } else { &names });
@@ -548,14 +551,27 @@ impl Ui {
         self.table(["ID", "Status", "Member", "Title"], data);
     }
 
-    pub fn task(&self, t: &Task, all: &[Task], records: &[Value], pending: &[Value]) {
+    pub fn task(
+        &self,
+        t: &Task,
+        prerequisites: &[String],
+        all: &[Task],
+        records: &[Value],
+        pending: &[Value],
+    ) {
         self.heading(&format!("{} · {}", t.id, t.title));
+        if let Some(body) = &t.body {
+            self.field("Brief", body);
+        }
         self.line(0, state_style(&t.state).1, &self.badge(&t.state));
         self.field("Assigned to", &who(&t.assignment.name));
         self.field("Discussion", &t.thread);
         self.field("Attempts", &t.generation.to_string());
         if let Some(id) = &t.parent {
             self.field("Parent", id);
+        }
+        if !prerequisites.is_empty() {
+            self.field("Prerequisites", &prerequisites.join(", "));
         }
         if !t.blocked_by.is_empty() {
             self.field("Blocked by", &t.blocked_by.join(", "));
@@ -598,7 +614,9 @@ impl Ui {
             self.records(records);
         }
         for d in pending.iter().filter(|d| d["task_id"] == t.id) {
-            self.question(d, false);
+            let mut question = d.clone();
+            question["assignee"] = serde_json::json!(t.member);
+            self.question(&question, false);
         }
     }
 
@@ -866,11 +884,17 @@ impl Ui {
             }
         }
     }
+    pub fn decision_path(&self, d: &Value) {
+        self.hint(&format!("Task: noxlet task show {}", text(&d["task_id"])));
+        if let Some(parent) = d["parent"].as_str() {
+            self.hint(&format!("Parent: noxlet task show {parent}"));
+        }
+    }
     pub fn question(&self, d: &Value, detail: bool) {
         let id = text(&d["id"]);
         let task = text(&d["task_id"]);
         let requester = if d["approval"] == true {
-            "Approval".into()
+            format!("Approval · {}", who(text(&d["assignee"])))
         } else {
             who(text(&d["requester"]))
         };
@@ -908,6 +932,7 @@ impl Ui {
             if let Some(a) = d["answer"].as_str() {
                 self.field("Answer", a);
             }
+            self.decision_path(d);
         }
     }
 
@@ -1019,6 +1044,23 @@ impl Ui {
                 },
             );
         }
+        let queued = rows(&s["queued_deliveries"]);
+        if self.verbose && !queued.is_empty() {
+            self.heading("Queued deliveries");
+            for delivery in queued {
+                self.line(
+                    2,
+                    "",
+                    &format!(
+                        "{} · {} · {} · @{}",
+                        text(&delivery["id"]),
+                        text(&delivery["thread"]),
+                        text(&delivery["message"]),
+                        text(&delivery["member"]),
+                    ),
+                );
+            }
+        }
         let workers = rows(&s["workers"]);
         if let Some(c) = config {
             let count = c["team"].as_object().unwrap().len();
@@ -1077,7 +1119,7 @@ impl Ui {
                         text(&d["id"]),
                         text(&d["task_id"]),
                         if d["approval"] == true {
-                            "Approval".into()
+                            format!("Approval · {}", who(text(&d["assignee"])))
                         } else {
                             who(text(&d["requester"]))
                         },
@@ -1095,17 +1137,18 @@ impl Ui {
                 .iter()
                 .take(if self.verbose { usize::MAX } else { 5 })
             {
-                self.line(
-                    0,
-                    BAD,
-                    &format!(
-                        "{} · {} · {}  {}",
-                        text(&i["id"]),
-                        who(text(&i["member"])),
-                        self.badge(text(&i["state"])),
-                        i["error"].as_str().unwrap_or_else(|| text(&i["title"]))
-                    ),
+                let mut row = format!(
+                    "{} · {} · {}  {}",
+                    text(&i["id"]),
+                    who(text(&i["member"])),
+                    self.badge(text(&i["state"])),
+                    i["error"].as_str().unwrap_or_else(|| text(&i["title"]))
                 );
+                if let (Some(thread), Some(message)) = (i["thread"].as_str(), i["message"].as_str())
+                {
+                    row.push_str(&format!(" · {thread} · {message}"));
+                }
+                self.line(0, BAD, &row);
             }
             if issues.len() > 5 && !self.verbose {
                 self.hint(&format!(
@@ -1185,6 +1228,10 @@ impl Ui {
             );
             for k in ["parent", "result", "error"] {
                 if let Some(v) = t[k].as_str() {
+                    if k == "result" && !self.verbose && v.len() > 512 {
+                        self.hint(&format!("Full result: noxlet task show {}", text(&t["id"])));
+                        continue;
+                    }
                     self.line(2, "", &format!("{k}: {v}"));
                 }
             }
@@ -1268,6 +1315,182 @@ impl Ui {
                     ),
                 );
             }
+        }
+    }
+
+    pub fn execution_report(&self, report: &Value) {
+        let number = |n: &Value| {
+            n.as_u64()
+                .map_or_else(|| "unknown".into(), |n| n.to_string())
+        };
+        if let Some(s) = report.get("efficiency") {
+            self.heading("Execution efficiency · known subtotals");
+            self.line(
+                0,
+                "",
+                &format!(
+                    "{} launches · {} failed · {} retries",
+                    s["launches"], s["failed"], s["retries"]
+                ),
+            );
+            if s["retries"] != 0 {
+                self.line(
+                    0,
+                    "",
+                    &format!(
+                        "Retry work: {} ms ({} measured)",
+                        number(&s["retry_ms"]),
+                        s["measured_retries"]
+                    ),
+                );
+            }
+            self.line(
+                0,
+                "",
+                &format!(
+                    "Worker: {} ms ({} measured) · queue: {} ms ({} measured)",
+                    number(&s["worker_ms"]),
+                    s["measured"],
+                    number(&s["queue_ms"]),
+                    s["queued"]
+                ),
+            );
+            self.line(
+                0,
+                "",
+                &format!(
+                    "{} traced · {} native resumes · {} of {} inline result bytes repeated",
+                    s["traced"],
+                    number(&s["resumes"]),
+                    number(&s["repeated_result_bytes"]),
+                    number(&s["inline_result_bytes"])
+                ),
+            );
+            self.line(
+                0,
+                ACCENT,
+                &format!(
+                    "Adapter tools · {} steps across {} launches with step detail",
+                    number(&s["steps"]),
+                    s["step_runs"]
+                ),
+            );
+            for (name, t) in s["tools"].as_object().into_iter().flatten() {
+                self.line(2, "", &format!(
+                    "{name} · {} events · {} errors ({} known outcomes) · {} ms ({} timed) · {} bytes ({} outputs)",
+                    t["calls"], t["errors"], t["outcomes"], number(&t["elapsed_ms"]), t["timed"],
+                    number(&t["output_bytes"]), t["outputs"]
+                ));
+            }
+            if s["traced"] == 0 {
+                self.hint("No trace. Use start --trace for future launches.");
+            } else {
+                self.prompt_sizes(&s["prompt"]);
+            }
+        }
+        for a in rows(&report["attempts"]) {
+            self.heading(&format!(
+                "{} #{} · {} · {}",
+                text(&a["job"]),
+                a["generation"],
+                who(text(&a["member"])),
+                text(&a["state"])
+            ));
+            self.line(
+                2,
+                "",
+                &format!(
+                    "Worker: {} ms · queue: {} ms · tokens in/out: {}/{}",
+                    number(&a["elapsed_ms"]),
+                    number(&a["queue_ms"]),
+                    number(&a["input_tokens"]),
+                    number(&a["output_tokens"])
+                ),
+            );
+            if a["traced"] != true {
+                self.hint("No trace. Use start --trace for future launches.");
+                continue;
+            }
+            if a["prompt"].is_object() {
+                self.prompt_sizes(&a["prompt"]);
+                self.line(
+                    2,
+                    MUTED,
+                    &format!(
+                        "{} references · {} repeated result bytes",
+                        a["references"], a["repeated_result_bytes"]
+                    ),
+                );
+            }
+            if a.get("steps").is_some_and(Value::is_null) {
+                self.hint("Step detail unavailable.");
+            }
+            for step in rows(&a["steps"]) {
+                self.line(
+                    2,
+                    ACCENT,
+                    &format!(
+                        "Step {} · {} ms · tokens in/out: {}/{} · cache read/write: {}/{}",
+                        step["step"],
+                        number(&step["elapsed_ms"]),
+                        number(&step["input_tokens"]),
+                        number(&step["output_tokens"]),
+                        number(&step["cache_read_tokens"]),
+                        number(&step["cache_write_tokens"])
+                    ),
+                );
+                for tool in rows(&step["tools"]) {
+                    self.line(
+                        4,
+                        "",
+                        &format!(
+                            "{} · {} ms · {} output bytes · success: {}",
+                            text(&tool["category"]),
+                            number(&tool["elapsed_ms"]),
+                            number(&tool["output_bytes"]),
+                            tool["success"]
+                                .as_bool()
+                                .map_or_else(|| "unknown".into(), |v| v.to_string())
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(commands) = report["commands"].as_object() {
+            self.heading(&format!(
+                "Member commands · {} measured launches",
+                report["command_runs"]
+            ));
+            let mut sorted: Vec<_> = commands.iter().collect();
+            sorted.sort_by_key(|(_, c)| std::cmp::Reverse(c["response_bytes"].as_u64()));
+            for (name, c) in sorted {
+                self.line(
+                    2,
+                    "",
+                    &format!(
+                        "{name} · {} calls · {} failed · {} repeats · {} response bytes · {} µs",
+                        c["calls"],
+                        c["failures"],
+                        c["repeats"],
+                        c["response_bytes"],
+                        c["elapsed_us"]
+                    ),
+                );
+            }
+        }
+        if report["attempts"].as_array().is_some_and(Vec::is_empty) {
+            self.hint("No matching attempts.");
+        }
+    }
+
+    fn prompt_sizes(&self, prompt: &Value) {
+        let Some(parts) = prompt.as_object() else {
+            return;
+        };
+        let total: u64 = parts.values().filter_map(Value::as_u64).sum();
+        self.line(2, ACCENT, &format!("Prompt composition · {total} bytes"));
+        for (key, n) in parts {
+            self.line(4, "", &format!("{key}: {n}"));
         }
     }
 

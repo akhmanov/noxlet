@@ -1,6 +1,6 @@
+use crate::member::Request;
 use crate::{Error, events::append, jobs::Claim, team::Team};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -10,14 +10,7 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "command", deny_unknown_fields)]
-pub enum Request {
-    Team,
-    Task { to: String, title: String },
-    Send { to: String, text: String },
-    Decide { title: String, reason: String },
-}
+const MAX_FRAME: usize = 1024 * 1024;
 
 fn stale() -> Error {
     Error::new("stale_attempt", "The member attempt is no longer active")
@@ -28,16 +21,21 @@ fn stale() -> Error {
 pub struct Channel {
     listener: TcpListener,
     secret: String,
+    pub commands: Option<crate::trace::Commands>,
 }
 
 impl Channel {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(trace: bool) -> Result<Self, Error> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let mut bytes = [0u8; 32];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let secret = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Self { listener, secret })
+        Ok(Self {
+            listener,
+            secret,
+            commands: trace.then(Default::default),
+        })
     }
     pub fn context(&self) -> Result<String, Error> {
         Ok(format!(
@@ -48,7 +46,7 @@ impl Channel {
     }
 
     pub fn serve(
-        &self,
+        &mut self,
         db: &mut Connection,
         team: &Team,
         claim: &Claim,
@@ -62,16 +60,17 @@ impl Channel {
         // Bound each read even when the caller disconnects mid-request.
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         socket.set_write_timeout(Some(Duration::from_millis(100)))?;
+        let mut operation = None;
         let result = (|| -> Result<Value, Error> {
             let deadline = Instant::now() + Duration::from_millis(100);
             let mut data = Vec::new();
             let mut buf = [0; 4096];
             while !data.ends_with(b"\n") {
-                if data.len() >= 16384 || Instant::now() >= deadline {
+                if data.len() >= MAX_FRAME || Instant::now() >= deadline {
                     return Err(stale());
                 }
                 let n = socket.read(&mut buf).map_err(|_| stale())?;
-                if n == 0 || data.len() + n > 16384 {
+                if n == 0 || data.len() + n > MAX_FRAME {
                     return Err(stale());
                 }
                 data.extend_from_slice(&buf[..n]);
@@ -85,47 +84,31 @@ impl Channel {
                 return Err(stale());
             }
             let request = serde_json::from_str::<Request>(request).map_err(|_| stale())?;
+            if let Some(commands) = &mut self.commands {
+                operation = Some((commands.begin(&request), Instant::now()));
+            }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if finished() {
                 return Err(stale());
             }
-            let value = match request {
-                Request::Send { to, text } => {
-                    crate::conversation::member_post(&tx, team, claim, &to, &text, false)?
-                }
-                Request::Decide { title, reason } => {
-                    validate(&tx, claim)?;
-                    crate::decisions::record_member(
-                        &tx,
-                        claim,
-                        &crate::decisions::Record {
-                            title,
-                            reason,
-                            alternatives: vec![],
-                        },
-                    )?
-                }
-                Request::Team => {
-                    validate(&tx, claim)?;
-                    json!({
-                        "member":claim.assignment.name,"thread":format!("th{}",claim.thread),
-                        "task":claim.delivery.is_none().then(||format!("t{}",claim.task)),
-                        "delegate":recipients(team,claim),"communicate":contacts(team,claim)
-                    })
-                }
-                Request::Task { to, title } => {
-                    let id = delegate(&tx, team, claim, &to, &title, false)?;
-                    json!({"id":format!("t{id}"),"parent":format!("t{}",claim.task),"member":to})
-                }
-            };
+            let value = crate::member::execute(&tx, team, claim, request)?;
+            if value.to_string().len() > MAX_FRAME - 64 {
+                return Err(Error::new(
+                    "response_limit",
+                    "Request a smaller scope or an individual task",
+                ));
+            }
             tx.commit()?;
             Ok(value)
         })();
+        if let (Some(commands), Some((name, started))) = (&mut self.commands, operation) {
+            commands.finish(name, started.elapsed(), &result);
+        }
         let reply = match result {
             Ok(value) => json!({"value":value}),
             Err(error) => json!({"error":error}),
         };
-        let _ = writeln!(socket, "{reply}");
+        let _ = socket.write_all(format!("{reply}\n").as_bytes());
         Ok(())
     }
 }
@@ -143,10 +126,11 @@ pub fn call(context: &str, request: Request) -> Result<Value, Error> {
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|_| stale())?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    writeln!(stream, "{secret} {}", json!(request)).map_err(|_| stale())?;
+    let frame = format!("{secret} {}\n", json!(request));
+    stream.write_all(frame.as_bytes()).map_err(|_| stale())?;
     let mut reply = String::new();
     BufReader::new(stream)
-        .take(65536)
+        .take(MAX_FRAME as u64)
         .read_line(&mut reply)
         .map_err(|_| stale())?;
     let mut response: Value = serde_json::from_str(&reply).map_err(|_| stale())?;
@@ -164,7 +148,7 @@ pub fn call(context: &str, request: Request) -> Result<Value, Error> {
 pub fn validate(tx: &Transaction<'_>, c: &Claim) -> Result<(), Error> {
     let active:bool=tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM jobs t JOIN runs r ON r.task=t.id AND r.generation=t.generation
-         CROSS JOIN supervisor s WHERE t.id=?1 AND t.generation=?2 AND t.title=?3 AND t.assignment=?4
+         CROSS JOIN supervisor s WHERE t.id=?1 AND t.generation=?2 AND t.instruction=?3 AND t.assignment=?4
          AND t.state='running' AND r.state='running' AND r.member=?5 AND s.owner=?6 AND s.state='running')",
         params![c.task,c.generation,c.title,c.assignment,c.assignment.name,std::process::id()],|r|r.get(0))?;
     if !active {
@@ -210,18 +194,29 @@ pub fn contacts(team: &Team, c: &Claim) -> Vec<String> {
 pub fn remaining(tx: &Transaction<'_>, task: i64, team: &Team) -> Result<i64, Error> {
     Ok(tx.query_row(
         "WITH tree AS (SELECT coalesce(root,id) AS id FROM jobs WHERE id=?1)
-        SELECT min(r.max_runs,?2)-sum(t.generation + (t.state IN ('queued','waiting','blocked')))
+         SELECT min(r.max_runs,?2)-sum(t.generation + (t.state IN ('queued','waiting','blocked') OR
+         (t.state='running' AND EXISTS(SELECT 1 FROM runs a WHERE a.task=t.id AND a.generation=t.generation AND a.resume_reserved))))
         FROM tree JOIN jobs r ON r.id=tree.id JOIN jobs t ON t.id=r.id OR t.root=r.id",
         params![task, team.max_runs],
         |r| r.get(0),
     )?)
 }
 
+// A caller can use its own reserved continuation but siblings cannot spend it.
+pub fn continuation_space(tx: &Transaction<'_>, c: &Claim, team: &Team) -> Result<i64, Error> {
+    let held: i64 = tx.query_row(
+        "SELECT resume_reserved FROM runs WHERE task=?1 AND generation=?2",
+        [c.task, c.generation],
+        |r| r.get(0),
+    )?;
+    Ok(remaining(tx, c.task, team)? + held)
+}
+
 // Revalidate the whole delegation chain against the supervisor's loaded team.
 // The original caller's title must still match the generation that authorized it.
 pub fn authorized(tx: &Transaction<'_>, task: i64, team: &Team) -> Result<bool, Error> {
     let delivery=tx.query_row(
-        "SELECT p.sender,j.member,j.subscribed,coalesce(a.subscribed,0),parent.title,r.revision,p.origin
+        "SELECT p.sender,j.member,j.subscribed,coalesce(a.subscribed,0),parent.instruction,r.revision,p.origin
          FROM jobs j JOIN posts p ON p.id=j.delivery
          LEFT JOIN participants a ON a.thread=j.thread AND a.member=j.member
          LEFT JOIN jobs parent ON parent.id=p.origin
@@ -250,7 +245,7 @@ pub fn authorized(tx: &Transaction<'_>, task: i64, team: &Team) -> Result<bool, 
         "WITH RECURSIVE chain(id,parent,parent_generation,depth) AS (
            SELECT id,parent,parent_generation,depth FROM jobs WHERE id=?1
            UNION ALL SELECT t.id,t.parent,t.parent_generation,t.depth FROM jobs t JOIN chain ON t.id=chain.parent)
-         SELECT r.member, child.member,p.title,r.revision,chain.depth
+         SELECT r.member, child.member,p.instruction,r.revision,chain.depth
          FROM chain JOIN jobs child ON child.id=chain.id JOIN jobs p ON p.id=chain.parent
          JOIN runs r ON r.task=p.id AND r.generation=chain.parent_generation")?;
     let mut rows = stmt.query([task])?;
@@ -276,6 +271,7 @@ pub fn delegate(
     c: &Claim,
     to: &str,
     title: &str,
+    body: Option<&str>,
     wait: bool,
 ) -> Result<i64, Error> {
     validate(tx, c)?;
@@ -285,11 +281,9 @@ pub fn delegate(
             "Member cannot delegate to this recipient",
         ));
     }
-    if title.trim().is_empty() || title.len() > 2048 || title.contains(char::is_control) {
-        return Err(Error::new(
-            "invalid_title",
-            "Use a single-line instruction up to 2048 bytes",
-        ));
+    crate::member::check_text("title", title, 2048, false)?;
+    if let Some(text) = body {
+        crate::member::check_text("body", text, 32768, true)?;
     }
     let (root, depth, max_depth): (i64, u32, u32) = tx.query_row(
         "SELECT coalesce(root,id),depth,max_depth FROM jobs WHERE id=?1",
@@ -315,12 +309,12 @@ pub fn delegate(
             "Cannot delegate back to an ancestor",
         ));
     }
-    // A reply may be lost after the transaction commits. Repeating an identical
-    // asynchronous assignment in the same attempt returns the original receipt.
-    if !wait && let Some(id)=tx.query_row(
-        "SELECT id FROM jobs WHERE parent=?1 AND parent_generation=?2 AND member=?3 AND title=?4",
-        params![c.task,c.generation,to,title],|r|r.get(0)).optional()? {return Ok(id);}
-    if remaining(tx, c.task, team)? < 1 + i64::from(wait) {
+    let available = if wait {
+        continuation_space(tx, c, team)? - 1
+    } else {
+        remaining(tx, c.task, team)?
+    };
+    if available < 1 {
         return Err(Error::new(
             "run_limit",
             "No remaining calls for delegation and continuation",
@@ -328,27 +322,21 @@ pub fn delegate(
     }
     let step = team.step(to)?;
     tx.execute(
-        "INSERT INTO jobs(parent,root,depth,max_depth,title,assignment,parent_generation,thread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![c.task, root, depth + 1, max_depth, title, step,c.generation,c.thread],
+        "INSERT INTO jobs(parent,root,depth,max_depth,title,assignment,parent_generation,thread,body) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![c.task, root, depth + 1, max_depth, title, step,c.generation,c.thread,body],
     )?;
     let id = tx.last_insert_rowid();
     crate::conversation::join(tx, c.thread, to)?;
-    if wait {
-        tx.execute(
-            "UPDATE jobs SET waiting_for=?2 WHERE id=?1",
-            params![c.task, id],
-        )?;
-    }
     append(
         tx,
         "task.queued",
-        json!({"task_id":format!("t{id}"),"member":to,"parent":format!("t{}",c.task),"sender":c.assignment.name,"generation":c.generation,"wait":wait}),
+        json!({"task_id":format!("t{id}"),"member":to,"parent":format!("t{}",c.task),"sender":c.assignment.name,"generation":c.generation,"reserve":wait}),
     )?;
     Ok(id)
 }
 
 pub fn wake(tx: &Transaction<'_>, child: i64) -> Result<(), Error> {
-    if let Some(parent)=tx.query_row("UPDATE jobs SET state='queued',waiting_for=NULL WHERE state='blocked' AND waiting_for=?1 RETURNING id",[child],|r|r.get::<_,i64>(0)).optional()? {
+    if let Some(parent)=tx.query_row("DELETE FROM waits WHERE target=?1 RETURNING task",[child],|r|r.get::<_,i64>(0)).optional()? && tx.execute("UPDATE jobs SET state='queued' WHERE state='blocked' AND id=?1 AND NOT EXISTS(SELECT 1 FROM waits WHERE task=?1)",[parent])?==1 {
         let cause:String=tx.query_row("SELECT (CASE WHEN delivery IS NULL THEN 't' ELSE 'x' END)||id FROM jobs WHERE id=?1",[child],|r|r.get(0))?;
         append(tx,"task.queued",json!({"task_id":format!("t{parent}"),"resumed_by":cause}))?;
     }

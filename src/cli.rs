@@ -1,5 +1,7 @@
+use crate::member::{Request, denied};
 use clap::{Parser, Subcommand};
 use serde_json::json;
+use std::{io::Read, path::PathBuf};
 
 use crate::{
     Error, conversation, decisions, events, onboarding, operator, project::Project, store,
@@ -26,6 +28,24 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Identify the current operator or member and its effective authority.
+    Whoami,
+    /// Stage a result and end this turn (member only).
+    Complete {
+        #[arg(required_unless_present_any=["stdin","file"],conflicts_with_all=["stdin","file"])]
+        result: Option<String>,
+        #[arg(long, conflicts_with = "file")]
+        stdin: bool,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Stage failure and end this turn (member only).
+    Fail { reason: String },
+    /// Release the slot on exit until your children or questions finish (member only).
+    Yield {
+        #[arg(long, value_delimiter = ',', required = true)]
+        after: Vec<String>,
+    },
     /// Print the offline Markdown guide for an external operator or AI agent.
     Guide,
     /// Initialize a project in the current directory.
@@ -56,6 +76,18 @@ enum Command {
         action: Option<TaskAction>,
         #[arg(required = true)]
         title: Option<String>,
+        /// Read the multiline brief from stdin.
+        #[arg(long, conflicts_with = "body_file")]
+        body_stdin: bool,
+        /// Read the multiline brief from a UTF-8 file.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        /// Stable operation key for a member handoff.
+        #[arg(long)]
+        key: Option<String>,
+        /// Reserve a parent resumption until this turn ends (member only).
+        #[arg(long)]
+        reserve: bool,
         /// Assign to this member instead of the default or sole member.
         #[arg(long, value_name = "MEMBER")]
         to: Option<String>,
@@ -111,12 +143,15 @@ enum Command {
         action: Option<operator::Config>,
     },
     /// Inspect results and resource usage.
-    Report,
+    Report(crate::trace::Options),
     /// Start all eligible work. Readiness does not mean work is complete.
     Start {
         /// Keep the supervisor in this terminal instead of detaching.
         #[arg(long)]
         foreground: bool,
+        /// Collect content-free execution detail for this supervisor lifetime.
+        #[arg(long)]
+        trace: bool,
     },
     /// Prevent new assignments without stopping active runs.
     Pause,
@@ -180,9 +215,20 @@ enum TeamAction {
 
 #[derive(Subcommand)]
 enum Decision {
+    /// Stage a question for the operator and end this turn (member only).
+    Request {
+        question: String,
+        #[arg(long)]
+        option: Vec<String>,
+        #[arg(long)]
+        recommendation: Option<String>,
+    },
     /// Record a choice, not an operator approval.
     Add {
         title: String,
+        /// Stable operation key (member only).
+        #[arg(long)]
+        key: Option<String>,
         #[arg(long)]
         reason: String,
         #[arg(long)]
@@ -221,7 +267,11 @@ enum TaskAction {
     /// Cancel future repetitions using the original task ID.
     Unschedule { id: String },
     /// Retry a failed or interrupted task (t1) or delivery (x1) while stopped.
-    Retry { id: String },
+    Retry {
+        id: String,
+        #[arg(long)]
+        synthesis_only: bool,
+    },
     /// Resolve a stopped ambiguous attempt by exact generation.
     Reconcile {
         id: String,
@@ -238,62 +288,212 @@ enum Worker {
     List,
 }
 
+pub fn member_help(identity: &serde_json::Value, args: &[std::ffi::OsString]) {
+    println!(
+        "Member @{} · {}",
+        identity["member"].as_str().unwrap(),
+        identity["job"].as_str().unwrap()
+    );
+    let path = args
+        .iter()
+        .filter_map(|s| s.to_str())
+        .filter(|s| !s.starts_with('-') && *s != "help")
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let operations = identity["operations"].as_array().unwrap();
+    let mut matched = false;
+    for op in operations.iter().filter_map(|v| v.as_str()) {
+        if !path.is_empty() && path != op && !op.starts_with(&format!("{path} ")) {
+            continue;
+        }
+        matched = true;
+        let usage = match op {
+            "task" => "--to MEMBER [--key KEY] [--reserve] [--body-stdin | --body-file PATH] TITLE",
+            "task show" | "thread show" => "ID",
+            "wait" => "MESSAGE_ID (current snapshot only; yield to release the slot)",
+            "decision show" => "RECORD_ID",
+            "decision list" => "[--task ID]",
+            "report" => {
+                "[--task ID] [--member MEMBER] [--generation N] [--prompts] [--steps] [--commands] [--efficiency]"
+            }
+            "decision add" => {
+                "TITLE --reason TEXT [--alternative TEXT] [--supersedes ID] [--key KEY]"
+            }
+            "decision request" => "QUESTION [--option TEXT] [--recommendation TEXT] (end turn)",
+            "send" => "--to MEMBER [--key KEY] TEXT",
+            "ask" => "--to MEMBER [--key KEY] [--no-wait] TEXT (always asynchronous)",
+            "yield" => "--after t2,m3 (end turn)",
+            "complete" => "TEXT | --stdin | --file PATH (end turn)",
+            "fail" => "REASON (end turn)",
+            _ => "",
+        };
+        println!("  noxlet {op} {usage}");
+    }
+    if !matched {
+        println!("Unavailable to this member.");
+    }
+    println!(
+        "Use --json for machine-readable errors. Delegate: {} · Communicate: {}",
+        identity["delegate"], identity["communicate"]
+    );
+}
+
+fn input(stdin: bool, file: Option<&PathBuf>, field: &str) -> Result<Option<String>, Error> {
+    let reader: Box<dyn Read> = if let Some(path) = file {
+        Box::new(std::fs::File::open(path)?)
+    } else if stdin {
+        Box::new(std::io::stdin())
+    } else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    reader.take(32769).read_to_end(&mut bytes)?;
+    if bytes.len() > 32768 {
+        return Err(Error::new(
+            &format!("invalid_{field}"),
+            format!("{field}: too long (at least 32769 bytes, limit 32768). Shorten the input."),
+        ));
+    }
+    let value = String::from_utf8(bytes).map_err(|_| {
+        Error::new(
+            &format!("invalid_{field}"),
+            format!("{field}: invalid encoding. Supply UTF-8."),
+        )
+    })?;
+    Ok(Some(value))
+}
+
 impl Cli {
-    pub fn run(&self) -> Result<(), Error> {
-        if let Some(context) = std::env::var_os("NOXLET_CALLER") {
-            use crate::collaboration::{Request, call};
-            let request = match &self.command {
-                Command::Team { action: None } => Request::Team,
-                Command::Task {
-                    title: Some(title),
-                    action: None,
-                    thread: None,
-                    every_minutes: None,
-                    after,
-                    require_approval: false,
-                    to: Some(to),
-                    skill: None,
-                } if after.is_empty() => Request::Task {
-                    title: title.clone(),
-                    to: to.clone(),
-                },
-                Command::Send(m)
-                    if m.to.len() == 1
-                        && m.task.is_none()
-                        && m.thread.is_none()
-                        && m.key.is_none() =>
-                {
-                    Request::Send {
-                        to: m.to[0].clone(),
-                        text: m.text.clone(),
-                    }
+    fn member_request(&self) -> Result<Request, Error> {
+        Ok(match &self.command {
+            Command::Whoami => Request::Identity,
+            Command::Team { action: None } => Request::Team,
+            Command::Report(options) => Request::Report(options.clone()),
+            Command::Status => Request::Status,
+            Command::Wait { id } => Request::Answer { id: id.clone() },
+            Command::Task {
+                action: Some(TaskAction::List),
+                ..
+            } => Request::Tasks { id: None },
+            Command::Task {
+                action: Some(TaskAction::Show { id }),
+                ..
+            } => Request::Tasks {
+                id: Some(id.clone()),
+            },
+            Command::Thread {
+                action: Some(ThreadAction::Show { id }),
+                ..
+            } => Request::Thread { id: id.clone() },
+            Command::Task {
+                action: None,
+                title: Some(title),
+                to: Some(to),
+                key,
+                body_file,
+                body_stdin,
+                reserve,
+                thread: None,
+                every_minutes: None,
+                after,
+                require_approval: false,
+                skill: None,
+            } if after.is_empty() => Request::Task {
+                to: to.clone(),
+                title: title.clone(),
+                body: input(*body_stdin, body_file.as_ref(), "body")?,
+                key: key.clone(),
+                wait: *reserve,
+            },
+            Command::Send(m) | Command::Ask { message: m, .. }
+                if m.to.len() == 1 && m.task.is_none() && m.thread.is_none() =>
+            {
+                Request::Send {
+                    to: m.to[0].clone(),
+                    text: m.text.clone(),
+                    ask: matches!(self.command, Command::Ask { .. }),
+                    key: m.key.clone(),
                 }
-                Command::Decision {
-                    action:
-                        Some(Decision::Add {
-                            title,
-                            reason,
-                            alternative,
-                            task: None,
-                            thread: None,
-                            supersedes: None,
-                        }),
-                } if alternative.is_empty() => Request::Decide {
+            }
+            Command::Decision {
+                action: Some(Decision::List { task }),
+            } => Request::Records {
+                task: task.clone(),
+                id: None,
+            },
+            Command::Decision {
+                action: Some(Decision::Show { id }),
+            } if id.starts_with('r') => Request::Records {
+                task: None,
+                id: Some(id.clone()),
+            },
+            Command::Decision {
+                action:
+                    Some(Decision::Add {
+                        title,
+                        reason,
+                        alternative,
+                        task: None,
+                        thread: None,
+                        supersedes,
+                        key,
+                    }),
+            } => Request::Decide {
+                record: decisions::Record {
                     title: title.clone(),
                     reason: reason.clone(),
+                    alternatives: alternative.clone(),
                 },
-                _ if context.len() < 65 => {
-                    return Err(Error::new("stale_attempt", "Invalid member context"));
-                }
-                _ => {
-                    return Err(Error::new(
-                        "member_denied",
-                        "This operation is unavailable to members",
-                    ));
-                }
-            };
-            let result = call(context.to_str().unwrap_or_default(), request)?;
-            println!("{result}");
+                supersedes: supersedes.clone(),
+                key: key.clone(),
+            },
+            Command::Decision {
+                action:
+                    Some(Decision::Request {
+                        question,
+                        option,
+                        recommendation,
+                    }),
+            } => Request::Question {
+                question: question.clone(),
+                options: option.clone(),
+                recommendation: recommendation.clone(),
+            },
+            Command::Yield { after } => Request::Yield {
+                after: after.clone(),
+            },
+            Command::Complete {
+                result,
+                stdin,
+                file,
+            } => Request::Complete {
+                result: input(*stdin, file.as_ref(), "result")?
+                    .or_else(|| result.clone())
+                    .ok_or_else(denied)?,
+            },
+            Command::Fail { reason } => Request::Fail {
+                reason: reason.clone(),
+            },
+            _ => return Err(denied()),
+        })
+    }
+    pub fn run(&self) -> Result<(), Error> {
+        if let Some(context) = std::env::var_os("NOXLET_CALLER") {
+            let token = context.to_str().unwrap_or_default();
+            if token.len() < 65 {
+                return Err(Error::new("stale_attempt", "Invalid member context"));
+            }
+            let request = self.member_request()?;
+            println!("{}", crate::collaboration::call(token, request)?);
+            return Ok(());
+        }
+        if matches!(self.command, Command::Whoami) {
+            if self.json {
+                println!("{}", json!({"role":"operator"}));
+            } else {
+                println!("Operator");
+            }
             return Ok(());
         }
         let project = match self.command {
@@ -313,7 +513,7 @@ impl Cli {
             | Command::Status
             | Command::Pause
             | Command::Worker(_)
-            | Command::Report
+            | Command::Report(_)
             | Command::Task {
                 action:
                     Some(
@@ -346,6 +546,15 @@ impl Cli {
             }
         };
         match &self.command {
+            Command::Whoami
+            | Command::Complete { .. }
+            | Command::Fail { .. }
+            | Command::Yield { .. } => {
+                return Err(Error::new(
+                    "member_required",
+                    "Requires an active member attempt",
+                ));
+            }
             Command::Guide => unreachable!("standalone command"),
             Command::Doctor | Command::Setup(_) => {
                 if let Command::Setup(options) = &self.command {
@@ -471,6 +680,10 @@ impl Cli {
             }
             Command::Task {
                 action: None,
+                body_stdin,
+                body_file,
+                key,
+                reserve,
                 title,
                 to,
                 skill,
@@ -479,7 +692,14 @@ impl Cli {
                 after,
                 require_approval,
             } => {
+                if key.is_some() || *reserve {
+                    return Err(Error::new(
+                        "member_required",
+                        "Task keys and --reserve require an active member attempt",
+                    ));
+                }
                 let options = store::Intake {
+                    body: input(*body_stdin, body_file.as_ref(), "body")?,
                     every: *every_minutes,
                     after,
                     approval: *require_approval,
@@ -505,8 +725,11 @@ impl Cli {
                 ..
             } => match action {
                 TaskAction::List => {
-                    let tasks = supervisor::backlog(&project)?;
+                    let mut tasks = supervisor::backlog(&project)?;
                     if self.json {
+                        for task in &mut tasks {
+                            task.body = None;
+                        }
                         println!("{}", json!({"project_id":project.id,"tasks":tasks}));
                     } else {
                         ui.tasks(&tasks);
@@ -518,12 +741,16 @@ impl Cli {
                         .iter()
                         .find(|t| t.id == *id)
                         .ok_or_else(|| Error::new("unknown_task", "Unknown task"))?;
+                    let db = store::reader(&project)?;
+                    let prerequisites = store::prerequisites(&db, id)?;
                     if self.json {
-                        println!("{}", json!(task));
+                        let mut detail = json!(task);
+                        detail["prerequisites"] = json!(prerequisites);
+                        println!("{detail}");
                     } else {
-                        let db = store::reader(&project)?;
                         ui.task(
                             task,
+                            &prerequisites,
                             &tasks,
                             &decisions::records(&db, Some(id), None)?,
                             &decisions::list(&db, None)?,
@@ -533,37 +760,53 @@ impl Cli {
                 TaskAction::Unschedule { id } => show(&store::unschedule(&project, id)?, &|_| {
                     ui.receipt(&format!("Cancelled future repetitions of {id}"))
                 }),
-                TaskAction::Retry { id } => {
-                    show(&store::recover(&project, id, None, false)?, &|_| {
-                        ui.receipt(&format!("Queued {id} for retry"))
-                    })
-                }
+                TaskAction::Retry { id, synthesis_only } => show(
+                    &store::recover(&project, id, None, false, *synthesis_only)?,
+                    &|_| ui.receipt(&format!("Queued {id} for retry")),
+                ),
                 TaskAction::Reconcile {
                     id,
                     generation,
                     confirm_stopped,
                 } => show(
-                    &store::recover(&project, id, Some(*generation), *confirm_stopped)?,
+                    &store::recover(&project, id, Some(*generation), *confirm_stopped, false)?,
                     &|_| ui.receipt(&format!("Marked {id} generation {generation} interrupted")),
                 ),
             },
             Command::Decision { action } => match action {
+                Some(Decision::Request { .. }) => {
+                    return Err(Error::new(
+                        "member_required",
+                        "Requires an active member attempt",
+                    ));
+                }
                 None => {
-                    let pending = decisions::list(&store::reader(&project)?, None)?;
+                    let db = store::reader(&project)?;
+                    let mut pending = decisions::list(&db, None)?;
                     if self.json {
                         println!("{}", json!({"project_id":project.id,"decisions":pending}));
                     } else {
+                        for item in &mut pending {
+                            decisions::add_path(&db, item)?;
+                        }
                         ui.questions(&pending);
                     }
                 }
                 Some(Decision::Add {
                     title,
+                    key,
                     reason,
                     alternative,
                     task,
                     thread,
                     supersedes,
                 }) => {
+                    if key.is_some() {
+                        return Err(Error::new(
+                            "member_required",
+                            "Choice keys require an active member attempt",
+                        ));
+                    }
                     let record = decisions::Record {
                         title: title.clone(),
                         reason: reason.clone(),
@@ -599,12 +842,21 @@ impl Cli {
                     if id.starts_with('r') {
                         show(&decisions::record_show(&db, id)?, &|r| ui.record(r));
                     } else {
-                        show(&decisions::show(&db, id)?, &|d| ui.question(d, true));
+                        let mut d = decisions::show(&db, id)?;
+                        if !self.json {
+                            decisions::add_path(&db, &mut d)?;
+                        }
+                        show(&d, &|d| ui.question(d, true));
                     }
                 }
                 Some(Decision::Answer { id, answer }) => {
-                    show(&decisions::answer(&project, id, answer)?, &|_| {
-                        ui.receipt(&format!("Resolved {id}."))
+                    let mut d = decisions::answer(&project, id, answer)?;
+                    if !self.json {
+                        decisions::add_path(&store::reader(&project)?, &mut d)?;
+                    }
+                    show(&d, &|d| {
+                        ui.receipt(&format!("Resolved {id}."));
+                        ui.decision_path(d);
                     })
                 }
                 Some(Decision::Subscribe { after }) => {
@@ -619,26 +871,46 @@ impl Cli {
                     );
                 }
             },
-            Command::Report => show(&store::report(&project)?, &|v| ui.report(v)),
+            Command::Report(options) if options.selected() => {
+                let mut db = store::reader(&project)?;
+                let tx = db.transaction()?;
+                let owner = tx.query_row("SELECT owner FROM supervisor", [], |r| r.get(0))?;
+                let live = supervisor::occupied(&project, owner)?;
+                show(&options.report(&tx, None, live)?, &|v| {
+                    ui.execution_report(v)
+                });
+            }
+            Command::Report(_) => show(&store::report(&project)?, &|v| ui.report(v)),
             Command::Log {
                 after,
                 follow,
                 filter,
             } => return events::log(&project, *after, false, self.json, *follow, filter, &ui),
-            Command::Start { foreground: true } => {
-                supervisor::run(&project, onboarding::authorize(&project, self.json)?)?;
+            Command::Start {
+                foreground: true,
+                trace,
+            } => {
+                supervisor::run(
+                    &project,
+                    onboarding::authorize(&project, self.json)?,
+                    *trace,
+                )?;
                 if self.json && std::env::var_os("NOXLET_BACKGROUND_CHILD").is_none() {
                     println!("{}", json!({"supervisor":"stopped"}));
                 }
             }
-            Command::Start { foreground: false }
+            Command::Start {
+                foreground: false, ..
+            }
             | Command::Pause
             | Command::Resume
             | Command::Stop => {
                 let state = match self.command {
-                    Command::Start { .. } => {
-                        supervisor::start(&project, onboarding::authorize(&project, self.json)?)?
-                    }
+                    Command::Start { trace, .. } => supervisor::start(
+                        &project,
+                        onboarding::authorize(&project, self.json)?,
+                        trace,
+                    )?,
                     Command::Pause => supervisor::control(&project, "paused")?,
                     Command::Resume => supervisor::control(&project, "running")?,
                     _ => supervisor::control(&project, "stopping")?,
@@ -657,7 +929,7 @@ impl Cli {
                 });
             }
             Command::Status => {
-                let state = supervisor::snapshot(&project, !self.json)?;
+                let state = supervisor::snapshot(&project, !self.json, !self.json && self.verbose)?;
                 if self.json {
                     println!("{state}");
                 } else {

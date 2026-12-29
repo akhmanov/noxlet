@@ -7,6 +7,7 @@ mod decisions;
 mod events;
 mod execution;
 mod jobs;
+mod member;
 mod onboarding;
 mod operator;
 mod project;
@@ -14,6 +15,7 @@ mod skills;
 mod store;
 mod supervisor;
 mod team;
+mod trace;
 mod ui;
 mod worker;
 
@@ -65,7 +67,17 @@ fn main() -> ExitCode {
         .take_while(|s| *s == "--json" || *s == "--verbose")
         .count();
     if let Some(first) = args.get(index).and_then(|s| s.to_str()) {
-        if let Some(id) = first.strip_prefix('@').map(str::to_owned) {
+        if matches!(first, "ask" | "send")
+            && args
+                .get(index + 2)
+                .is_some_and(|s| !s.to_string_lossy().starts_with('-'))
+            && let Some(id) = args[index + 1]
+                .to_str()
+                .and_then(|v| v.strip_prefix('@'))
+                .map(str::to_owned)
+        {
+            args.splice(index + 1..=index + 1, ["--to".into(), id.into()]);
+        } else if let Some(id) = first.strip_prefix('@').map(str::to_owned) {
             args.splice(index..=index, ["send".into(), "--to".into(), id.into()]);
         } else if !first.starts_with('-')
             && first != "help"
@@ -90,6 +102,23 @@ fn main() -> ExitCode {
         {
             args.insert(index, "send".into());
         }
+    }
+    let member = std::env::var_os("NOXLET_CALLER");
+    let help = args
+        .iter()
+        .skip(1)
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h")
+        || args.get(index).is_none_or(|a| a == "help");
+    if help && let Some(ctx) = member.as_ref() {
+        match collaboration::call(ctx.to_str().unwrap_or_default(), member::Request::Help) {
+            Ok(identity) => cli::member_help(&identity, &args[index.min(args.len())..]),
+            Err(error) => {
+                error.report(args.iter().any(|a| a == "--json"), false);
+                return ExitCode::FAILURE;
+            }
+        }
+        return ExitCode::SUCCESS;
     }
     let cli = match cli::Cli::try_parse_from(args) {
         Ok(cli) => cli,

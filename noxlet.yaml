@@ -1,20 +1,36 @@
-default_member: nox
+default_member: ceo
 limits:
   concurrency: 1
   max_runs_per_task: 13
   max_delegation_depth: 2
 team:
-  nox:
-    permissions: {delegate: [architect, developer, tester, reviewer, ux, onboarding]}
+  ceo:
+    tools: project
+    permissions: {inspect_project: true, delegate: [cpo, cto, coo], communicate: [cpo, cto, coo]}
+  cpo:
+    tools: project
+    permissions: {inspect_project: true, delegate: [researcher, ux, onboarding], communicate: [ceo, cto, coo]}
+  cto:
+    tools: project
+    permissions:
+      inspect_project: true
+      delegate: [architect, developer-1, developer-2, tester, reviewer, release]
+      communicate: [ceo, cpo, coo, architect, developer-1, developer-2, tester, reviewer, release]
+  coo:
+    tools: project
+    permissions: {inspect_project: true, communicate: [ceo, cpo, cto]}
   architect:
     tools: project
-    permissions: {delegate: [developer, reviewer], communicate: [developer, reviewer]}
-  developer:
-    tools: project
-    permissions: {delegate: [reviewer], communicate: [architect, reviewer]}
+    permissions: {communicate: [cto, developer-1, developer-2, reviewer]}
+  developer-1: .noxlet/roles/developer.md
+  developer-2: .noxlet/roles/developer.md
   tester: {tools: project}
   reviewer: {tools: project}
   ux: {tools: project}
   onboarding: {tools: project}
+  researcher: {}
+  release:
+    tools: project
+    permissions: {communicate: [cto, cpo]}
 skills:
   paths: [.opencode/skills]

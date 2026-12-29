@@ -42,7 +42,7 @@ tar -xzf "$archive" &&
 "./${archive%.tar.gz}/noxlet" --version
 ```
 
-Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. Noxlet 0.1.0 uses SQLite schema 16 and refuses incompatible state. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
+Check that the version matches the filename. For an upgrade, stop each running project's supervisor with the **old** executable first. Keep its verified archive for rollback. The published 0.1.0 uses SQLite schema 16. The development build requires schema 18; use fresh state and retain the previous binary and state for rollback. Back up stopped project state before changing versions. Use a separate `NOXLET_HOME` to test an incompatible version.
 
 ```sh
 mkdir -p "$HOME/.local/bin" &&

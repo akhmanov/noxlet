@@ -240,6 +240,7 @@ struct Limits {
 #[derive(Default, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Permissions {
+    pub inspect_project: bool,
     pub delegate: BTreeSet<String>,
     pub communicate: BTreeSet<String>,
 }
@@ -469,6 +470,11 @@ impl Team {
             agent.description = member.description;
             agent.permissions = member.permissions.unwrap_or_default();
             agent.tools = member.tools.unwrap_or(agent.tools);
+            if agent.tools == Tools::None && agent.permissions != Permissions::default() {
+                return Err(invalid(&format!(
+                    "{name} needs tools: project for member operations; remove outbound permissions for a text-only worker"
+                )));
+            }
             agent.instructions = member.instructions.unwrap_or_default();
             if let Some(model) = member.model {
                 agent.model = Some(model);

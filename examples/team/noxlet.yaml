@@ -3,6 +3,5 @@ limits: {concurrency: 2}
 team:
   author:
     instructions: Prepare a clear answer using the supplied material.
-    permissions: {delegate: [editor], communicate: [editor]}
   editor:
     instructions: Edit the draft for clarity and return the final text.

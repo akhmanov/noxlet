@@ -5,5 +5,5 @@
 
 ## 2. Resume and verify
 
-- [ ] 2.1 Recover the context and rationale using the stopped CLI on the next day. Answer only the content question offline.
-- [ ] 2.2 Verify one new launch and an accurate final result, no replay and a clean stop. Record interventions, costs, gaps and repository checks before deciding acceptance.
+- [x] 2.1 Recover the context and rationale using the stopped CLI on the next day. Answer only the content question offline.
+- [x] 2.2 Verify one new launch and an accurate final result, no replay and a clean stop. Record interventions, costs, gaps and repository checks before deciding acceptance.

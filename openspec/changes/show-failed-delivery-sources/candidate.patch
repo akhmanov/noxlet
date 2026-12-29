@@ -1,0 +1,234 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index b8ca953..e8056f5 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -42,13 +42,13 @@ Inspection does not initialize project state. The first accepted task, message,
+ | `noxlet start --foreground` / `noxlet start` | Supervise in foreground / return after background readiness. |
+ | `noxlet pause` / `noxlet resume` / `noxlet stop` | Suspend admission / reopen admission / drain and stop. |
+ | `noxlet status` / `noxlet worker list` | Show actual supervisor state, task counts, pending decisions and current workers. |
+-| `noxlet status --verbose` | Also list every queued message delivery with its `xN`, `thN`, `mN` and `@recipient`, without message content. |
++| `noxlet status --verbose` | List queued delivery pointers and show the source thread and message on each current failed delivery row. |
+ | `noxlet decision` / `noxlet decision show <id>` | List pending questions / inspect context, scope, options and resolution. |
+ | `noxlet decision answer <id> <answer>` | Commit one human answer, even while stopped. |
+ | `noxlet decision subscribe [--after <seq>]` | Follow decision events until interrupted. |
+ | `noxlet log --follow [--after <seq>]` | Follow all committed project events. |
+ 
+-The verbose status inventory uses the same snapshot as the delivery count and lists pointers in numeric delivery ID order. It appears only in human operator output and is omitted when empty. Queued describes current state; it does not indicate dispatch order, eligibility or authorization to start work.
++The verbose status queued inventory lists `xN`, `thN`, `mN` and `@recipient` in numeric delivery ID order and is omitted when empty. Current failed delivery rows append the source thread (`thN`) and original message (`mN`) to the existing diagnostic. Both use the same snapshot as the counts and appear only in human operator `status --verbose`, without message content. Queued describes current state; it does not indicate dispatch order, eligibility or authorization to start work.
+ 
+ `NOXLET_HOME` defaults to `~/.noxlet`. Relative paths resolve from the root. The canonical root path determines the project ID. The development schema is 18. Keep schema 16 and 17 queues with their original binaries for rollback. Repeating `init` preserves current state and configuration. Stop older supervisors with their original binary before editing configuration and use a fresh `NOXLET_HOME` for a new queue. No schema conversion or automatic reset is available. Replace `agents` with `team`, `--agent` with `--to` and `max_workers` with `limits.concurrency`.
+ 
+diff --git a/src/supervisor.rs b/src/supervisor.rs
+index 4b2c632..eec56ec 100644
+--- a/src/supervisor.rs
++++ b/src/supervisor.rs
+@@ -60,7 +60,7 @@ pub fn status(project: &Project) -> Result<Value, Error> {
+     snapshot(project, false, false)
+ }
+ 
+-pub fn snapshot(project: &Project, details: bool, queued_deliveries: bool) -> Result<Value, Error> {
++pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value, Error> {
+     let mut db = store::reader(project)?;
+     let tx = db.transaction()?;
+     let mut result = tx.query_row(
+@@ -104,7 +104,7 @@ pub fn snapshot(project: &Project, details: bool, queued_deliveries: bool) -> Re
+         }
+         result[key] = counts;
+     }
+-    if queued_deliveries {
++    if verbose {
+         let mut stmt = tx.prepare(
+             "SELECT id,thread,delivery,member FROM jobs
+              WHERE delivery IS NOT NULL AND state='queued' ORDER BY id",
+@@ -150,15 +150,28 @@ pub fn snapshot(project: &Project, details: bool, queued_deliveries: bool) -> Re
+             crate::decisions::add_path(&tx, item)?;
+         }
+         result["questions"] = json!(questions);
+-        let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title FROM jobs
++        let mut stmt=tx.prepare("SELECT id,delivery,member,state,error,title,thread FROM jobs
+             WHERE state IN ('failed','needs_reconciliation','interrupted','rejected') OR (state='running' AND NOT ?1)
+             ORDER BY state='needs_reconciliation' OR state='running' DESC,id DESC")?;
+-        let issues=stmt.query_map([live],|r|{
+-            let prefix=if r.get::<_,Option<i64>>(1)?.is_some(){"x"}else{"t"};
+-            let state:String=r.get(3)?;
+-            Ok(json!({"id":format!("{prefix}{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(2)?,
+-                "state":if state=="running"{"needs_reconciliation"}else{&state},"error":r.get::<_,Option<String>>(4)?,"title":r.get::<_,String>(5)?}))
+-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
++        let issues = stmt
++            .query_map([live], |r| {
++                let delivery: Option<i64> = r.get(1)?;
++                let prefix = if delivery.is_some() { "x" } else { "t" };
++                let state: String = r.get(3)?;
++                let mut issue = json!({
++                    "id": format!("{prefix}{}", r.get::<_, i64>(0)?),
++                    "member": r.get::<_, String>(2)?,
++                    "state": if state == "running" { "needs_reconciliation" } else { &state },
++                    "error": r.get::<_, Option<String>>(4)?,
++                    "title": r.get::<_, String>(5)?,
++                });
++                if let Some(message) = delivery.filter(|_| verbose && state == "failed") {
++                    issue["thread"] = json!(format!("th{}", r.get::<_, i64>(6)?));
++                    issue["message"] = json!(format!("m{message}"));
++                }
++                Ok(issue)
++            })?
++            .collect::<rusqlite::Result<Vec<_>>>()?;
+         result["issues"] = json!(issues);
+     }
+     Ok(result)
+diff --git a/src/ui.rs b/src/ui.rs
+index 4a739d6..f64a87c 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -1137,17 +1137,18 @@ impl Ui {
+                 .iter()
+                 .take(if self.verbose { usize::MAX } else { 5 })
+             {
+-                self.line(
+-                    0,
+-                    BAD,
+-                    &format!(
+-                        "{} · {} · {}  {}",
+-                        text(&i["id"]),
+-                        who(text(&i["member"])),
+-                        self.badge(text(&i["state"])),
+-                        i["error"].as_str().unwrap_or_else(|| text(&i["title"]))
+-                    ),
++                let mut row = format!(
++                    "{} · {} · {}  {}",
++                    text(&i["id"]),
++                    who(text(&i["member"])),
++                    self.badge(text(&i["state"])),
++                    i["error"].as_str().unwrap_or_else(|| text(&i["title"]))
+                 );
++                if let (Some(thread), Some(message)) = (i["thread"].as_str(), i["message"].as_str())
++                {
++                    row.push_str(&format!(" · {thread} · {message}"));
++                }
++                self.line(0, BAD, &row);
+             }
+             if issues.len() > 5 && !self.verbose {
+                 self.hint(&format!(
+diff --git a/tests/control_loop.rs b/tests/control_loop.rs
+index cc5afc8..42eb7c1 100644
+--- a/tests/control_loop.rs
++++ b/tests/control_loop.rs
+@@ -234,6 +234,118 @@ fn verbose_status_inventories_only_queued_deliveries() {
+     assert_eq!(p.json(&["log"]), log);
+ }
+ 
++#[test]
++fn verbose_status_shows_only_current_failed_delivery_sources() {
++    let p = Project::new();
++    let show = |args: &[&str]| {
++        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
++            .current_dir(p.0.path())
++            .env_clear()
++            .env("HOME", p.0.path().join("user"))
++            .env("NOXLET_HOME", p.0.path().join("state"))
++            .args(args)
++            .output()
++            .unwrap();
++        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
++        String::from_utf8(out.stdout).unwrap()
++    };
++    let empty = show(&["status", "--verbose"]);
++    assert!(empty.contains("Deliveries: none"));
++    assert!(!empty.contains(" · th") && !empty.contains("Queued deliveries"));
++
++    for title in ["Books", "Music", "Sports"] {
++        p.json(&["thread", title, "--with", "sam"]);
++    }
++    p.json(&["send", "--thread", "th1", "Operator note"]);
++    p.json(&["start"]);
++    for (thread, body) in [
++        ("th3", "WRITE_ARTIFACT"),
++        ("th2", "BAD_EXIT"),
++        ("th1", "BAD_EXIT"),
++    ] {
++        failure(
++            p.command(&["ask", "--thread", thread, "--to", "sam", body])
++                .output()
++                .unwrap(),
++            "delivery_failed",
++        );
++    }
++    p.json(&["stop"]);
++    p.json(&["task", "retry", "x1"]);
++    p.json(&["start"]);
++    p.json(&["wait", "m2"]);
++    p.json(&["stop"]);
++
++    p.json(&["task", "Failed task distractor"]);
++    p.json(&["send", "--thread", "th3", "--to", "sam", "Interrupted body"]);
++    assert_eq!(
++        p.db()
++            .execute(
++                "UPDATE jobs SET state=CASE WHEN delivery IS NULL THEN 'failed' ELSE 'interrupted' END,
++                 error='fixture_diagnostic' WHERE id IN (4,5)",
++                [],
++            )
++            .unwrap(),
++        2
++    );
++
++    let inspect = || {
++        let status = p.json(&["status"]);
++        let report = p.json(&["report"]);
++        let log = p.json(&["log"]);
++        let verbose = show(&["status", "--verbose"]);
++        assert_eq!(show(&["status", "--verbose"]), verbose);
++        assert_eq!(p.json(&["status", "--verbose"]), status);
++        assert_eq!(p.json(&["report"]), report);
++        assert_eq!(p.json(&["log"]), log);
++        verbose
++    };
++    let a = inspect();
++    let issue_rows = |text: &str| {
++        text.lines()
++            .filter(|line| line.contains("worker_exit") || line.contains("fixture_diagnostic"))
++            .map(str::to_owned)
++            .collect::<Vec<_>>()
++    };
++    let interrupted = "x5 · @sam · interrupted  fixture_diagnostic";
++    let task = "t4 · @sam · failed  fixture_diagnostic";
++    let first = "x3 · @sam · failed  worker_exit";
++    let second = "x2 · @sam · failed  worker_exit";
++    assert_eq!(
++        issue_rows(&show(&["status"])),
++        [interrupted, task, first, second]
++    );
++    assert_eq!(
++        issue_rows(&a),
++        [
++            interrupted,
++            task,
++            &format!("{first} · th1 · m4"),
++            &format!("{second} · th2 · m3"),
++        ],
++        "verbose status must link each failed delivery to its own source"
++    );
++    for excluded in [
++        "x1 ·",
++        "WRITE_ARTIFACT",
++        "BAD_EXIT",
++        "Interrupted body",
++        "Books",
++        "Music",
++        "Sports",
++    ] {
++        assert!(!a.contains(excluded), "unexpected {excluded}");
++    }
++
++    p.json(&["task", "retry", "x2"]);
++    let b = inspect();
++    assert_eq!(
++        issue_rows(&b),
++        [interrupted, task, &format!("{first} · th1 · m4")]
++    );
++    assert!(b.lines().any(|line| line.trim() == "x2 · th2 · m3 · @sam"));
++}
++
+ #[test]
+ fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
+     let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch");

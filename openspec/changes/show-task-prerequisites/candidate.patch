@@ -1,0 +1,166 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index 3c310a2..1162e46 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -238,6 +238,8 @@ noxlet decision add "Use the full plan" --supersedes r1 --reason "Deadline exten
+ 
+ `--after t1,t2` accepts up to eight distinct earlier tasks. Only successful prerequisites release the assignment and supply results. `task --every-minutes 30 "Check updates"` queues the first task immediately and repeats the assignment on the same thread while supervision runs. A new cycle waits for success and the next due time. `task unschedule t1` cancels future cycles by original ID. Repetition cannot be combined with prerequisites or pre-approval.
+ 
++Operator `task show ID` lists direct `--after` task IDs in numeric order on the `Prerequisites` line, including after completion or supervisor shutdown. The line is omitted when no prerequisites were declared; `--json` always includes a `prerequisites` array. `Blocked by` (`blocked_by` in JSON) separately shows current blockers, including waits. A prerequisite ID identifies the declared task, not a result revision or proof it was read.
++
+ `log` returns a finite event snapshot. `log -f` follows new events. Filter with `--thread th1`, `--member editor` (including addressed messages) or `--task t1` (including task notes and decision discussions). No message body or decision rationale appears in the log.
+ 
+ ## Reading a report
+diff --git a/src/cli.rs b/src/cli.rs
+index 1bd9c5d..09930de 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -734,12 +734,16 @@ impl Cli {
+                         .iter()
+                         .find(|t| t.id == *id)
+                         .ok_or_else(|| Error::new("unknown_task", "Unknown task"))?;
++                    let db = store::reader(&project)?;
++                    let prerequisites = store::prerequisites(&db, id)?;
+                     if self.json {
+-                        println!("{}", json!(task));
++                        let mut detail = json!(task);
++                        detail["prerequisites"] = json!(prerequisites);
++                        println!("{detail}");
+                     } else {
+-                        let db = store::reader(&project)?;
+                         ui.task(
+                             task,
++                            &prerequisites,
+                             &tasks,
+                             &decisions::records(&db, Some(id), None)?,
+                             &decisions::list(&db, None)?,
+diff --git a/src/store.rs b/src/store.rs
+index 1440341..315a7aa 100644
+--- a/src/store.rs
++++ b/src/store.rs
+@@ -293,6 +293,14 @@ pub fn visible_tasks(
+     }
+     Ok(tasks)
+ }
++pub fn prerequisites(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
++    let mut stmt = db.prepare(
++        "SELECT 't'||prerequisite FROM dependencies WHERE 't'||task=?1 ORDER BY prerequisite",
++    )?;
++    Ok(stmt
++        .query_map([id], |r| r.get(0))?
++        .collect::<rusqlite::Result<_>>()?)
++}
+ fn blockers(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
+     let mut stmt=db.prepare("SELECT 't'||j.id FROM dependencies d JOIN jobs j ON j.id=d.prerequisite WHERE 't'||d.task=?1 AND j.state<>'done' ORDER BY j.id")?;
+     Ok(stmt
+diff --git a/src/ui.rs b/src/ui.rs
+index dff4113..18906be 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -551,7 +551,14 @@ impl Ui {
+         self.table(["ID", "Status", "Member", "Title"], data);
+     }
+ 
+-    pub fn task(&self, t: &Task, all: &[Task], records: &[Value], pending: &[Value]) {
++    pub fn task(
++        &self,
++        t: &Task,
++        prerequisites: &[String],
++        all: &[Task],
++        records: &[Value],
++        pending: &[Value],
++    ) {
+         self.heading(&format!("{} · {}", t.id, t.title));
+         if let Some(body) = &t.body {
+             self.field("Brief", body);
+@@ -563,6 +570,9 @@ impl Ui {
+         if let Some(id) = &t.parent {
+             self.field("Parent", id);
+         }
++        if !prerequisites.is_empty() {
++            self.field("Prerequisites", &prerequisites.join(", "));
++        }
+         if !t.blocked_by.is_empty() {
+             self.field("Blocked by", &t.blocked_by.join(", "));
+         }
+diff --git a/tests/control_loop.rs b/tests/control_loop.rs
+index e9fe610..e631c4d 100644
+--- a/tests/control_loop.rs
++++ b/tests/control_loop.rs
+@@ -116,6 +116,76 @@ fn human_views_keep_context_without_raw_json_or_terminal_escapes_in_pipes() {
+     assert_eq!(p.json(&["team", "--verbose"]), p.json(&["team"]));
+ }
+ 
++#[test]
++fn operator_task_detail_keeps_direct_prerequisites_after_completion() {
++    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch");
++    fs::create_dir_all(&scratch).unwrap();
++    let p = Project(tempfile::tempdir_in(scratch).unwrap());
++    p.json(&["init"]);
++    let text = |id: &str| {
++        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
++            .current_dir(p.0.path())
++            .env_clear()
++            .env("HOME", p.0.path().join("user"))
++            .env("NOXLET_HOME", p.0.path().join("state"))
++            .args(["task", "show", id])
++            .output()
++            .unwrap();
++        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
++        String::from_utf8(out.stdout).unwrap()
++    };
++
++    assert_eq!(p.json(&["task", "Draft the brief"])["id"], "t1");
++    assert_eq!(p.json(&["task", "Draft the brief"])["id"], "t2");
++    assert_eq!(
++        p.json(&["task", "--after", "t2", "Review the brief"])["id"],
++        "t3"
++    );
++    p.json(&["start"]);
++    p.until(&["status"], |s| s["tasks"]["done"] == 3);
++    let completed = p.json(&["task", "show", "t3"]);
++    assert_eq!(p.json(&["stop"])["supervisor"], "stopped");
++    assert_eq!(p.json(&["task", "show", "t3"]), completed);
++    assert_eq!(completed["evidence"], "checked");
++    assert_eq!(completed["generation"], 1);
++    assert_eq!(completed["blocked_by"], serde_json::json!([]));
++    let completed_text = text("t3");
++    assert!(!completed_text.contains("Blocked by:"), "{completed_text}");
++
++    for id in 4..=10 {
++        assert_eq!(p.json(&["task", "Other work"])["id"], format!("t{id}"));
++    }
++    assert_eq!(
++        p.json(&["task", "--after", "t10,t3", "Follow up"])["id"],
++        "t11"
++    );
++    let partial = p.json(&["task", "show", "t11"]);
++    assert_eq!(partial["blocked_by"], serde_json::json!(["t10"]));
++    let partial_text = text("t11");
++    assert!(partial_text.lines().any(|line| line == "Blocked by: t10"));
++
++    let empty = p.json(&["task", "show", "t2"]);
++    assert!(!text("t2").contains("Prerequisites:"));
++
++    assert_eq!(
++        (
++            &completed["prerequisites"],
++            completed_text
++                .lines()
++                .find(|line| line.starts_with("Prerequisites:")),
++        ),
++        (&serde_json::json!(["t2"]), Some("Prerequisites: t2")),
++        "completed review must still identify the exact draft it declared"
++    );
++    assert_eq!(partial["prerequisites"], serde_json::json!(["t3", "t10"]));
++    assert!(
++        partial_text
++            .lines()
++            .any(|line| line == "Prerequisites: t3, t10")
++    );
++    assert_eq!(empty["prerequisites"], serde_json::json!([]));
++}
++
+ struct Project(tempfile::TempDir);
+ 
+ impl Project {

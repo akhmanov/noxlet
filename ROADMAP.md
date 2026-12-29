@@ -2,17 +2,17 @@
 
 **Goal for v0.1:** Give a local AI team an assignment, close the terminal and return later to a verifiable result or a specific question. The operator should be able to tell who did what, which decisions were made, what failed and how much work was measured. The same CLI should serve a solo specialist and a team, in software projects and outside them.
 
-**Where we are:** The [five-member trial](openspec/changes/dogfood-autonomous-team-development/evidence.md) delivered one verified CLI improvement without an operator answer. It used all 13 launches and one child timed out. That demonstrates feasibility. The next question is whether the team helps repeatedly with ordinary work. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md) for what exists.
+**Where we are:** The [traced company trial](openspec/changes/adopt-independent-handoffs/evidence.md) delivered a verified candidate in 18 launches from one assignment. L05, L06 and L10 are [integrated in the development CLI](openspec/changes/show-failed-delivery-sources/evidence.md#integration-checkpoint). A new cycle still needs operator initiation or a preconfigured recurring task. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md).
 
-## Now: use Noxlet for the next five assignments
+## Completed checkpoint: five assignments
 
-**Progress: 4 of 5 accepted, 3 without unplanned intervention.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) required one manual correction. The [editorial trials](openspec/changes/evaluate-editorial-team/evidence.md) passed both remaining independent assignments. The [overnight trial](openspec/changes/resume-work-next-day/evidence.md) is stopped with a question pending. Its next-day outcome determines whether we meet the intervention-free target.
+**Checkpoint met: 5 of 5 accepted, 4 without unplanned intervention.** The [first-use check](openspec/changes/verify-first-use/evidence.md) verified offline intake. The [first-result check](openspec/changes/verify-first-model-result/evidence.md) required one manual correction. The [editorial trials](openspec/changes/evaluate-editorial-team/evidence.md) passed both independent assignments. In the [overnight trial](openspec/changes/resume-work-next-day/evidence.md), the operator recovered the rationale through the stopped CLI and answered one planned question. Only the editor ran again, in a fresh session.
 
 | Assignment | How to judge the result |
 | --- | --- |
 | 1. Check first use — accepted | A new operator can initialize a project, inspect the team, queue and find a task using only the documented steps. |
 | 2. Resolve a real issue from use — accepted | A specialist fixes a reproduced issue and another verifies the result against the baseline. |
-| 3. Resume work the next day | Answer a pending question while stopped, restart and verify the right assignment continues once. Recover the reason for the earlier decision from the CLI. |
+| 3. Resume work the next day — accepted | Answer a pending question while stopped, restart and verify the right assignment continues once. Recover the reason for the earlier decision from the CLI. |
 | 4. Produce a non-code deliverable — accepted | Give a writer and editor supplied facts and a brief. Verify the final text against the facts and constraints without Git, OpenSpec or engineering instructions. |
 | 5. Compare coordination with direct assignment — accepted | Give both paths the same review brief and acceptance criteria. Compare missed issues, operator effort, time and usage. Count both executions. |
 
@@ -34,7 +34,7 @@ The [first collaboration trials](openspec/changes/enable-member-collaboration/ev
 
 1. Copy the checked controller binary outside the candidate's build directory. Use a disposable source copy with the repository team, skills, tests and active change. Set a fresh `NOXLET_HOME` and point `NOXLET_TRUSTED_PROJECT` at the canonical candidate root.
 2. Select local routes for the repository team, including `ux` for exploratory first-use audits and `onboarding` for clean-start reproduction. Use `config validate` and `team --json` to check the default, permissions and limits. Verify the setup with fixture workers before authorizing real calls.
-3. For an authorized implementation trial, provision the isolated worker home, select the [worker route](docs/cli.md#worker-route) and use `NOXLET_PROFILE=trusted`. Same-user tools are not a sandbox. Keep only the candidate available for edits. The coordinator uses no tools; specialists share the candidate one at a time.
+3. For an authorized implementation trial, provision the isolated worker home, select the [worker route](docs/cli.md#worker-route) and use `NOXLET_PROFILE=trusted`. Same-user tools are not a sandbox. Keep only the candidate available for edits. The four leads now require trusted project tools for coordination; specialists share the candidate one at a time. For a company-led cycle use the [company operator runbook](skills/company-operator/SKILL.md) instead of the historical single-assignment steps below.
 4. Submit one `task` with the outcome, allowed files and acceptance criteria. Use the frozen binary for `start`, `report --json`, `decision list --json` and `stop`. Count child runs and coordinator resumptions, including failures. Check that the supervisor stopped before removing temporary state.
 5. Review the diff, reproduce the regression on the base, and run the candidate checks independently. Record member routes, usage, interventions and gaps in the owning change. Never copy credentials or raw transcripts into the checkout.
 

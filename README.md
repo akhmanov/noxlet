@@ -90,7 +90,7 @@ Continue in this shell for the next example. For a permanent project, use a shel
 
 **Already have `noxlet.yaml`?** Skip `init`. Run `noxlet team` and `noxlet status` anywhere under the project root. Inspection shows an empty, stopped queue without creating a database. Your first submission creates the queue. Use `--verbose` for details or `--json` for scripts.
 
-**Breaking change (schema 16):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
+**Development build (schema 18):** stop an older supervisor with its original binary before editing configuration. Keep the old state and select a fresh `NOXLET_HOME`. Replace YAML `agents` with `team`, `max_workers` with `limits.concurrency`, and CLI `--agent` with `--to`. Set `default_member` for unaddressed work in a multi-member team. Incompatible databases are refused, never migrated or reset.
 
 State lives under `~/.noxlet/projects/<project_id>/` by default. Set `NOXLET_HOME` to override `~/.noxlet`; relative values resolve from the project root. The ID is derived from the canonical root path, so moving a project selects a different database. Repeating `init` at the same path keeps its queue.
 
@@ -140,7 +140,7 @@ For a complete two-member example, [draft and edit a public notice](examples/edi
 
 ## Inspect Noxlet's own team
 
-The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/team/) use `.agents/skills/` and the existing `.opencode/skills/` directory. From the repository root, no initialization or provider access is needed for inspection:
+The checkout is itself a [Noxlet project](noxlet.yaml). Its [members](.noxlet/team/) use a [shared developer role](.noxlet/roles/developer.md) and skills from `.noxlet/skills/`, `.agents/skills/` and `.opencode/skills/`. From the repository root, no initialization or provider access is needed for inspection:
 
 ```sh
 just run config validate
@@ -150,7 +150,7 @@ just run team show reviewer
 just run team --json
 ```
 
-In this checkout, an unaddressed task goes to `nox`, a tool-denied coordinator. It can [delegate](docs/cli.md#member-delegation) to `architect`, `developer`, `tester`, `reviewer`, `ux` and `onboarding`. Specialists request project tools; grant them separately at startup or with `noxlet trust --project-tools`. They share one slot and a 13-run budget per root task, including resumptions. The starter team created by `init` is separate.
+This checkout uses a [thirteen-member company](.noxlet/company/CHARTER.md), separate from the `init` starter team. Unaddressed tasks go to `ceo`. The four leads request project tools and project-wide inspection. They can inspect work and coordinate using the [member CLI](docs/cli.md#member-delegation). CPO delegates research; CTO delegates engineering. Project tools require a separate operator grant. Start with one slot and 13 runs per root including resumptions. See [local route migration](docs/cli.md#portable-configuration-and-skills) and the [operator runbook](skills/company-operator/SKILL.md).
 
 For a first-use review, provide a disposable candidate, compiled binary, scratch directory and local fixture. Give `ux` the goal without instructions on how to reach it. Ask `onboarding` to independently replay the published steps and verify recovery. For example, in the candidate:
 

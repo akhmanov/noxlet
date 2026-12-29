@@ -1,0 +1,8 @@
+FIR Review t18 done, result checked, prerequisites [t6,t11], blocked_by []; draft t6 and t11 both titled Update. Which sources were declared, and how do I read the later-numbered draft? Did it read that exact text?
+WAX Stopped. th8 has x7/m12/editor queued and x10/m13/editor done. I need the conversation around the undelivered note, not the completed one. Is a response to that note missing permanently?
+JET I lost my terminal after answering. Receipt says d6 resolved, assignee editor, task t14, parent t9. I need the original assignment's outcome. Does this receipt establish success?
+IVY Report excerpt: root t3 runs 3, input_tokens null, known.input_tokens 5400, measured_runs.input_tokens 2. A colleague says total input was 5400. What is actually known and where do I inspect the missing attempt-level measurement?
+OAK Supervisor stopped. Ask receipt th5, m21, state queued; later thread excerpt m24 reply_to m22, m25 reply_to m21. Which reply is mine and how can I retrieve it directly by original question? Must I resubmit?
+RAY Task t27 blocked_by [t19], prerequisites [t12,t19]. t12 done, t19 failed worker_exit. Which dependency is holding the review, what should I inspect for its failure, and does this prove the worker made no changes?
+ELM Stopped operator sees Deliveries: 3 queued in plain status. Old note says editor x4 was once queued. What one read inventories the current delivery IDs, threads, messages and recipients? Does this count prove x4 is still there or indicate who runs first?
+SUN Thread th9 contains record r8 recommending approval. Status still shows pending approval d4 for task t16. Can I treat that record as approval, and how can I inspect the actual human question and options without deciding it?

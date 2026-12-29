@@ -6,9 +6,8 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
-| [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Assignment 3: stopped overnight, awaiting a real next-day continuation. |
-| [guide-first-conversation](changes/guide-first-conversation/proposal.md) | Guided setup, waiting for answers, chat and first-use specialists. |
-| [reuse-opencode-connections](changes/reuse-opencode-connections/proposal.md) | User model selection and optional scoped OpenCode login reuse. |
+| [show-task-prerequisites](changes/show-task-prerequisites/evidence.md) | L05 integrated: direct prerequisites in operator task detail. Blind user comparison still open. |
+| [distribute-prebuilt-releases](changes/distribute-prebuilt-releases/tasks.md) | Stable installation verification still open. |
 
 ## Completed work and field trials
 
@@ -16,6 +15,15 @@ The references below identify local checkpoints, not published releases. Follow 
 
 | Change | Scope |
 | --- | --- |
+| [show-failed-delivery-sources](changes/show-failed-delivery-sources/evidence.md#integration-checkpoint) | L10 integrated: thread and source message for current failed deliveries. |
+| [adopt-independent-handoffs](changes/adopt-independent-handoffs/evidence.md) | Apply L09 to ready pairs and evaluate a traced company cycle. |
+| [observe-agent-execution](changes/observe-agent-execution/evidence.md) | Opt-in execution measurements for operators and authorized members. |
+| [show-queued-deliveries](changes/show-queued-deliveries/evidence.md) | L06 integrated: inventory queued messages across discussions in verbose operator status. |
+| [unify-member-interactions](changes/unify-member-interactions/evidence.md) | CLI-first member operations, reliable handoffs and operator follow-through. |
+| [establish-autonomous-company](changes/establish-autonomous-company/proposal.md) | Repository team, federated governance and measured bootstrap from discovery to a verified improvement. |
+| [resume-work-next-day](changes/resume-work-next-day/evidence.md) | Accepted: one offline answer and one new editor launch, no replay. |
+| [guide-first-conversation](changes/guide-first-conversation/proposal.md) | Guided setup, waiting for answers, chat and first-use specialists. |
+| [reuse-opencode-connections](changes/reuse-opencode-connections/proposal.md) | User model selection and optional scoped OpenCode login reuse. |
 | [prepare-local-distribution](changes/prepare-local-distribution/evidence.md) | MIT, version policy, native archives and local installation checks. |
 | [stabilize-operator-onboarding](changes/stabilize-operator-onboarding/evidence.md) | Completed at `ac806e0`: CLI audit, custom team setup and Linux installation. |
 | [evaluate-editorial-team](changes/evaluate-editorial-team/evidence.md) | Completed at `307beb6`: assignments 4 and 5, a non-code handoff and paired factual review. |

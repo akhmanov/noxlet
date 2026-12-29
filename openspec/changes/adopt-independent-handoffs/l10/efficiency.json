@@ -1,0 +1,188 @@
+{
+  "command_runs": 18,
+  "commands": {
+    "ask": {
+      "calls": 2,
+      "elapsed_us": 5642,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 222
+    },
+    "decision add": {
+      "calls": 1,
+      "elapsed_us": 2269,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 1052
+    },
+    "decision list": {
+      "calls": 1,
+      "elapsed_us": 1522,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 15
+    },
+    "decision show": {
+      "calls": 1,
+      "elapsed_us": 2046,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 1052
+    },
+    "help": {
+      "calls": 8,
+      "elapsed_us": 8345,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 4793
+    },
+    "report": {
+      "calls": 17,
+      "elapsed_us": 63188,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 143327
+    },
+    "status": {
+      "calls": 18,
+      "elapsed_us": 19608,
+      "failures": 0,
+      "repeats": 1,
+      "response_bytes": 3547
+    },
+    "task": {
+      "calls": 8,
+      "elapsed_us": 31570,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 346
+    },
+    "task list": {
+      "calls": 5,
+      "elapsed_us": 12243,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 3939
+    },
+    "task show": {
+      "calls": 21,
+      "elapsed_us": 36710,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 76159
+    },
+    "thread show": {
+      "calls": 1,
+      "elapsed_us": 1014,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 27
+    },
+    "whoami": {
+      "calls": 9,
+      "elapsed_us": 7968,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 5324
+    },
+    "yield": {
+      "calls": 7,
+      "elapsed_us": 17970,
+      "failures": 0,
+      "repeats": 0,
+      "response_bytes": 437
+    }
+  },
+  "efficiency": {
+    "command_runs": 18,
+    "failed": 0,
+    "inline_result_bytes": 32092,
+    "launches": 18,
+    "measured": 18,
+    "measured_retries": 0,
+    "prompt": {
+      "available_skills": 12386,
+      "children": 33544,
+      "communicate_with": 487,
+      "consultation": 612,
+      "current_records": 8162,
+      "decisions": 36,
+      "delegate_to": 404,
+      "framing": 8414,
+      "history": 38607,
+      "instruction": 29308,
+      "member_guide": 16866,
+      "mode": 90,
+      "receipts": 1127,
+      "reply_to": 8,
+      "role_and_skill": 55456,
+      "thread": 90
+    },
+    "queue_ms": 719592,
+    "queued": 18,
+    "repeated_result_bytes": 16488,
+    "resumes": 7,
+    "retries": 0,
+    "retry_ms": null,
+    "step_runs": 18,
+    "steps": 386,
+    "tools": {
+      "glob": {
+        "calls": 3,
+        "elapsed_ms": 888,
+        "errors": 0,
+        "outcomes": 3,
+        "output_bytes": 1605,
+        "outputs": 3,
+        "timed": 3
+      },
+      "grep": {
+        "calls": 30,
+        "elapsed_ms": 16902,
+        "errors": 0,
+        "outcomes": 30,
+        "output_bytes": 105397,
+        "outputs": 30,
+        "timed": 30
+      },
+      "patch": {
+        "calls": 15,
+        "elapsed_ms": 236153,
+        "errors": 0,
+        "outcomes": 15,
+        "output_bytes": 1339,
+        "outputs": 15,
+        "timed": 15
+      },
+      "read": {
+        "calls": 130,
+        "elapsed_ms": 35441,
+        "errors": 2,
+        "outcomes": 130,
+        "output_bytes": 423720,
+        "outputs": 128,
+        "timed": 130
+      },
+      "shell": {
+        "calls": 179,
+        "elapsed_ms": 377284,
+        "errors": 0,
+        "outcomes": 179,
+        "output_bytes": 374070,
+        "outputs": 179,
+        "timed": 179
+      },
+      "skill": {
+        "calls": 11,
+        "elapsed_ms": 2157,
+        "errors": 0,
+        "outcomes": 11,
+        "output_bytes": 37326,
+        "outputs": 11,
+        "timed": 11
+      }
+    },
+    "traced": 18,
+    "worker_ms": 1945359
+  }
+}

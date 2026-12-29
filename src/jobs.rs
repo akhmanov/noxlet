@@ -4,6 +4,8 @@ use serde_json::json;
 use crate::{Error, assignment::Step, decisions, events::append, worker::Outcome};
 
 pub struct Claim {
+    pub synthesis: bool,
+    pub receipts: Vec<serde_json::Value>,
     pub thread: i64,
     pub delivery: Option<i64>,
     pub history: Vec<serde_json::Value>,
@@ -61,18 +63,28 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     }
     crate::store::wake_due(&tx, team)?;
     let candidate=tx.query_row(
-        "SELECT j.id,j.title,j.generation,d.revision,d.id,j.assignment,j.thread,j.delivery,j.retry_base
+        "SELECT j.id,j.instruction,j.generation,d.revision,d.id,j.assignment,j.thread,j.delivery,j.retry_base,j.synthesis
          FROM eligible_jobs j LEFT JOIN decisions d ON d.id=(SELECT max(id) FROM decisions WHERE task=j.id AND NOT superseded)
-         WHERE (j.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL)) OR (j.state='waiting' AND d.instruction<>j.title)
+          WHERE (j.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL)) OR (j.state='waiting' AND d.instruction<>j.instruction)
          ORDER BY j.id LIMIT 1",
          [], |r| Ok((
              r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?,
              r.get::<_,Option<String>>(3)?, r.get::<_,Option<i64>>(4)?, r.get::<_,Step>(5)?,
-             r.get::<_,i64>(6)?, r.get::<_,Option<i64>>(7)?, r.get::<_,i64>(8)?,
+             r.get::<_,i64>(6)?, r.get::<_,Option<i64>>(7)?, r.get::<_,i64>(8)?,r.get::<_,bool>(9)?,
          )),
     ).optional()?;
-    let Some((task, title, previous, approved, decision, assignment, thread, delivery, retry_base)) =
-        candidate
+    let Some((
+        task,
+        title,
+        previous,
+        approved,
+        decision,
+        assignment,
+        thread,
+        delivery,
+        retry_base,
+        synthesis,
+    )) = candidate
     else {
         tx.commit()?;
         return Ok(None);
@@ -159,13 +171,17 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
             "id":format!("t{}",r.get::<_,i64>(0)?),"member":r.get::<_,String>(1)?,
             "state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let receipts=tx.prepare("SELECT operation,json_extract(response,'$.id'),key FROM receipts WHERE task=?1 AND revision=?2 AND json_extract(response,'$.id') IS NOT NULL ORDER BY rowid DESC LIMIT 32")?.query_map(params![task,revision],|r|Ok(json!({"op":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"key":r.get::<_,String>(2)?.strip_prefix("key:")})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut history = crate::conversation::history(&tx, thread, task, &revision)?;
     let records = decisions::current(&tx, thread)?;
     let consultation=tx.query_row(
         "SELECT p.id,j.member,j.state,j.evidence,j.error FROM posts p JOIN jobs j ON j.delivery=p.id
          JOIN runs r ON r.task=p.origin AND r.generation=p.generation
-         WHERE p.origin=?1 AND p.generation=?2 AND p.kind='question' AND r.revision=?3 AND p.generation>?4",
-        params![task,previous,revision,retry_base],|r|Ok(json!({"message":format!("m{}",r.get::<_,i64>(0)?),
+         JOIN receipts x ON x.task=p.origin AND x.revision=r.revision AND x.operation='Yield'
+         WHERE p.origin=?1 AND p.kind='question' AND r.revision=?3
+           AND x.response->>'generation'=?2 AND 'm'||p.id IN (SELECT value FROM json_each(x.response,'$.after'))
+         ORDER BY p.id DESC LIMIT 1",
+        params![task,previous,revision],|r|Ok(json!({"message":format!("m{}",r.get::<_,i64>(0)?),
               "member":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"result":r.get::<_,Option<String>>(3)?,"error":r.get::<_,Option<String>>(4)?}))).optional()?;
     // Keep identities and ordering even without a native session. Only reference
     // bodies already supplied in this same input, never other posts with equal text.
@@ -193,7 +209,14 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
         "UPDATE jobs SET state='running',generation=?2 WHERE id=?1",
         [task, generation],
     )?;
-    tx.execute("INSERT INTO runs(task,generation,revision,route,state,member) VALUES(?1,?2,?3,?4,'launching',?5)",params![task,generation,revision,model,member])?;
+    tx.execute(
+        "INSERT INTO runs(task,generation,revision,route,state,member,queue_ms,retry)
+        SELECT id,?2,?3,?4,'launching',member,
+               CASE WHEN queued_ms<=unixepoch('subsec')*1000 THEN CAST(unixepoch('subsec')*1000 AS INTEGER)-queued_ms END,
+               EXISTS(SELECT 1 FROM runs WHERE task=?1 AND generation=?2-1 AND state IN ('failed','interrupted'))
+        FROM jobs WHERE id=?1",
+        params![task, generation, revision, model],
+    )?;
     append(
         &tx,
         if delivery.is_some() {
@@ -205,6 +228,8 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     )?;
     tx.commit()?;
     Ok(Some(Claim {
+        synthesis,
+        receipts,
         records,
         consultation,
         prerequisites,
@@ -246,11 +271,12 @@ pub fn launched(
     pid: u32,
     prompt_bytes: usize,
     resumed: bool,
+    prompt_trace: Option<String>,
 ) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute(
-        "UPDATE runs SET pid=?3,state='running' WHERE task=?1 AND generation=?2 AND state='launching'",
-        params![claim.task,claim.generation,pid],
+        "UPDATE runs SET pid=?3,state='running',prompt_trace=?4 WHERE task=?1 AND generation=?2 AND state='launching'",
+        params![claim.task,claim.generation,pid,prompt_trace],
     )?!=1 {
         return Err(Error::new("stale_attempt","Lost ownership before launch acknowledgement"));
     }
@@ -275,7 +301,7 @@ pub fn finish(
     let (task, generation) = (claim.task, claim.generation);
     let current: Option<(String, Step)> = tx
         .query_row(
-            "SELECT title,assignment FROM jobs WHERE id=?1 AND generation=?2 AND state='running'",
+            "SELECT instruction,assignment FROM jobs WHERE id=?1 AND generation=?2 AND state='running'",
             [task, generation],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -289,6 +315,36 @@ pub fn finish(
     let changed = title != claim.title;
 
     let attempts = generation - claim.retry_base;
+    let intent: Option<String> = tx.query_row(
+        "SELECT intent FROM runs WHERE task=?1 AND generation=?2",
+        [task, generation],
+        |r| r.get(0),
+    )?;
+    let outcome = match (outcome, intent) {
+        (Outcome::Completed(_), Some(raw)) if !changed => {
+            use crate::member::Request;
+            match serde_json::from_str::<Request>(&raw)
+                .map_err(|_| Error::new("invalid_intent", "Invalid staged action"))?
+            {
+                Request::Complete { result } => Outcome::Completed(result),
+                Request::Fail { reason } => Outcome::MemberFailure(reason),
+                Request::Yield { after } => {
+                    Outcome::Yield(crate::member::targets(&tx, claim, &after)?)
+                }
+                Request::Question {
+                    question,
+                    options,
+                    recommendation,
+                } => Outcome::Question {
+                    question,
+                    options,
+                    recommendation,
+                },
+                _ => return Err(Error::new("invalid_intent", "Unexpected staged operation")),
+            }
+        }
+        (other, _) => other,
+    };
     let (state, evidence, error) = match &outcome {
         Outcome::Ambiguous => ("needs_reconciliation", None, Some("unconfirmed_exit")),
         Outcome::Interrupted => ("interrupted", None, Some("stopped")),
@@ -305,38 +361,35 @@ pub fn finish(
         _ if changed && attempts >= 3 => ("failed", None, Some("attempt_limit")),
         _ if changed => ("waiting", None, None),
         Outcome::Failed(reason) => ("failed", None, Some(*reason)),
-        Outcome::Delegate { to, title } => {
-            admitted(crate::collaboration::delegate(&tx, team, claim, to, title, true).map(|_| ()))?
-        }
-        Outcome::Ask { to, text } => admitted(
-            crate::conversation::member_post(&tx, team, claim, to, text, true).map(|_| ()),
-        )?,
-        Outcome::Send { to, text } => {
-            match admitted(
-                crate::conversation::member_post(&tx, team, claim, to, text, false).map(|_| ()),
-            )? {
-                ("blocked", _, _) => ("done", Some("Message sent".to_owned()), None),
-                failure => failure,
+        Outcome::MemberFailure(reason) => ("failed", Some(reason.clone()), Some("worker_failed")),
+        Outcome::Yield(targets) => {
+            let mut pending = 0;
+            for id in targets {
+                pending+=tx.execute("INSERT INTO waits SELECT ?1,id FROM jobs WHERE id=?2 AND state NOT IN ('done','failed','interrupted','rejected')",[task,*id])?;
             }
+            (if pending == 0 { "queued" } else { "blocked" }, None, None)
         }
         Outcome::Question { .. } if claim.delivery.is_some() => {
             ("failed", None, Some("reply_required"))
         }
-        Outcome::Question { .. } if crate::collaboration::remaining(&tx, task, team)? <= 0 => {
+        Outcome::Question { .. } if crate::collaboration::remaining(&tx, task, team)? < 0 => {
             ("failed", None, Some("run_limit"))
         }
         Outcome::Question { .. } if attempts >= 4 => ("failed", None, Some("attempt_limit")),
         Outcome::Question { .. } => ("waiting", None, None),
-        Outcome::Completed(value, records) => {
-            for record in records {
-                crate::decisions::record_member(&tx, claim, record)?;
-            }
+        Outcome::Completed(value)
+            if crate::member::check_text("result", value, crate::member::RESULT_LIMIT, true)
+                .is_err() =>
+        {
+            ("failed", None, Some("invalid_result"))
+        }
+        Outcome::Completed(value) => {
             crate::conversation::reply(&tx, claim, value)?;
             ("done", Some(value.clone()), None)
         }
     };
     if tx.execute(
-        "UPDATE runs SET state=?3,session=?4 WHERE task=?1 AND generation=?2
+        "UPDATE runs SET state=?3,session=?4,intent=NULL WHERE task=?1 AND generation=?2
          AND state IN ('running','launching') AND revision=?5 AND member=?6",
         params![
             task,
@@ -412,25 +465,4 @@ pub fn finish(
     }
     tx.commit()?;
     Ok(())
-}
-
-fn admitted(
-    result: Result<(), Error>,
-) -> Result<(&'static str, Option<String>, Option<&'static str>), Error> {
-    match result {
-        Ok(()) => Ok(("blocked", None, None)),
-        Err(e) => {
-            let code = match e.code.as_str() {
-                "recipient_denied" => "recipient_denied",
-                "invalid_title" => "invalid_title",
-                "invalid_message" => "invalid_message",
-                "delegation_cycle" => "delegation_cycle",
-                "depth_limit" => "depth_limit",
-                "run_limit" => "run_limit",
-                "stale_attempt" => "delegation_closed",
-                _ => return Err(e),
-            };
-            Ok(("failed", None, Some(code)))
-        }
-    }
 }

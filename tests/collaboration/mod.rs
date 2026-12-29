@@ -1,6 +1,213 @@
 use super::*;
 
 #[test]
+fn trace_counts_refusals_and_repeated_reads_without_expanding_member_scope() {
+    let p = team(6, 1);
+    p.json(&["task", "--to", "observer", "other"]);
+    p.json(&["task", "CAPTURE_HANG"]);
+    p.json(&["start", "--trace"]);
+    let path = p.0.path().join("attempt-context");
+    p.until(&["status"], |_| path.exists());
+    let ctx = fs::read_to_string(path).unwrap();
+    let member = |args: &[&str]| p.command(args).env("NOXLET_CALLER", &ctx).output().unwrap();
+    let out = member(&["report", "--task", "t1", "--steps"]);
+    assert!(out.status.success());
+    let other: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(other["attempts"], serde_json::json!([]));
+    let out = member(&["status"]);
+    assert!(out.status.success());
+    assert_eq!(member(&["status"]).stdout, out.stdout);
+    failure(member(&["task", "show", "t1"]), "member_denied");
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["status"], |s| s["tasks"]["done"] == 2);
+    p.json(&["stop"]);
+    let v = p.json(&["report", "--member", "author", "--commands"]);
+    let status = &v["commands"]["status"];
+    assert_eq!(status["calls"], 2);
+    assert_eq!(status["repeats"], 1);
+    assert_eq!(status["response_bytes"], out.stdout.len() * 2);
+    assert_eq!(v["commands"]["task show"]["failures"], 1);
+    assert_eq!(v["commands"]["report"]["calls"], 1);
+    assert!(!v.to_string().contains(&ctx));
+}
+
+#[test]
+fn keyed_operations_survive_yield_and_synthesis_does_not_repeat_work() {
+    let p = team(5, 1);
+    p.json(&["task", "RECOVER_SUMMARY"]);
+    p.json(&["start", "--trace"]);
+    let failed = p.until(&["task", "show", "t1"], |t| t["state"] == "failed");
+    assert_eq!(failed["error"], "invalid_result");
+    p.json(&["stop"]);
+    p.json(&["task", "retry", "t1", "--synthesis-only"]);
+    p.json(&["start", "--trace"]);
+    let t = p.until(&["task", "show", "t1"], |t| {
+        t["state"] == "done" || t["state"] == "failed"
+    });
+    assert_eq!(t["evidence"].as_str().unwrap(), "Я".repeat(6000));
+    assert_eq!(
+        p.json(&["task", "list"])["tasks"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        p.json(&["decision", "list"])["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(p.json(&["decision", "show", "r1"])["superseded_by"], "r2");
+    assert_eq!(p.json(&["report"])["requests"][0]["runs"], 4);
+    let detail = p.json(&["report", "--task", "t1", "--prompts", "--efficiency"]);
+    let s = &detail["efficiency"];
+    assert_eq!(s["launches"], 3);
+    assert_eq!(s["retries"], 1);
+    assert_eq!(s["resumes"], 1);
+    assert_eq!(s["repeated_result_bytes"], 7);
+    assert_eq!(s["inline_result_bytes"], 14);
+    let last = p.json(&["report", "--task", "t1", "--generation", "3", "--prompts"]);
+    assert_eq!(last["attempts"][0], detail["attempts"][2]);
+    assert_eq!(last["attempts"][0]["elapsed_ms"], s["retry_ms"]);
+    assert_eq!(last["attempts"][0]["repeated_result_bytes"], 7);
+}
+
+#[test]
+fn multiple_waits_do_not_resume_until_the_last_child_even_if_first_already_finished() {
+    let p = team(4, 1);
+    p.json(&["config", "set", "--workers", "2"]);
+    p.json(&["task", "CAPTURE_HANG"]);
+    p.json(&["start"]);
+    let path = p.0.path().join("attempt-context");
+    p.until(&["status"], |_| path.exists());
+    let token = fs::read_to_string(path).unwrap();
+    let run = |args: &[&str]| {
+        let out = p
+            .command(args)
+            .env("NOXLET_CALLER", &token)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    run(&["task", "--to", "editor", "early"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 1);
+    run(&["task", "--to", "editor", "HANG"]);
+    run(&["yield", "--after", "t2,t3"]);
+    fs::write(p.0.path().join("release-parent"), "").unwrap();
+    let blocked = p.until(&["task", "show", "t1"], |t| t["state"] == "blocked");
+    assert_eq!(blocked["blocked_by"], serde_json::json!(["t3"]));
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["status"], |s| s["tasks"]["done"] == 3);
+    assert_eq!(p.json(&["task", "show", "t1"])["generation"], 2);
+}
+
+#[test]
+fn a_body_only_change_invalidates_approval() {
+    let p = team(4, 1);
+    fs::write(p.0.path().join("body"), "First scope\n").unwrap();
+    p.json(&[
+        "task",
+        "--require-approval",
+        "--body-file",
+        "body",
+        "Review",
+    ]);
+    p.db()
+        .execute("UPDATE jobs SET body='Different scope'", [])
+        .unwrap();
+    failure(
+        p.command(&["decision", "answer", "d1", "approve"])
+            .output()
+            .unwrap(),
+        "decision_conflict",
+    );
+    p.json(&["start"]);
+    let next = p.until(&["decision"], |d| d["decisions"][0]["id"] == "d2");
+    assert_eq!(
+        next["decisions"][0]["instruction"],
+        "Review\nDifferent scope"
+    );
+    assert_eq!(p.json(&["status"])["tasks"]["running"], 0);
+}
+
+#[test]
+fn member_cli_repairs_handoff_and_retrieves_exact_result_after_restart() {
+    let p = team(5, 1);
+    p.json(&["task", "--to", "observer", "private-other"]);
+    p.json(&["task", "CAPTURE_HANG"]);
+    p.json(&["start"]);
+    let context = p.0.path().join("attempt-context");
+    p.until(&["status"], |_| context.exists());
+    let token = fs::read_to_string(context).unwrap();
+    let member = |args: &[&str]| {
+        p.command(args)
+            .env("NOXLET_CALLER", &token)
+            .output()
+            .unwrap()
+    };
+    let read = |args: &[&str]| {
+        let out = member(args);
+        assert!(out.status.success(), "{args:?} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(read(&["whoami"])["task"], "t2");
+    assert!(!read(&["report"]).to_string().contains("private-other"));
+    failure(member(&["task", "show", "t1"]), "member_denied");
+    failure(member(&["thread", "show", "th1"]), "member_denied");
+    failure(
+        member(&["decision", "answer", "d1", "approve"]),
+        "member_denied",
+    );
+    assert!(
+        !String::from_utf8(member(&["task", "--help"]).stdout)
+            .unwrap()
+            .contains("--require-approval")
+    );
+    failure(
+        member(&["task", "--to", "editor", &"Я".repeat(1025)]),
+        "invalid_title",
+    );
+    let body = "Контекст\n".repeat(900);
+    let file = p.0.path().join("brief");
+    fs::write(&file, &body).unwrap();
+    let submit = [
+        "task",
+        "--to",
+        "editor",
+        "--key",
+        "review",
+        "--body-file",
+        "brief",
+        "ASK for scope",
+    ];
+    assert_eq!(read(&submit)["id"], "t3");
+    assert_eq!(read(&submit)["id"], "t3");
+    fs::write(file, "changed").unwrap();
+    failure(member(&submit), "key_conflict");
+    assert_eq!(read(&["task", "show", "t3"])["body"], body);
+    assert_eq!(read(&["yield", "--after", "t3"])["staged"], "yield");
+    failure(member(&["fail", "late"]), "intent_conflict");
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["status"], |s| s["pending_decisions"] == 1);
+    p.json(&["stop"]);
+    let answer = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .args(["decision", "answer", "d1", "alpha"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(answer.stdout).unwrap();
+    assert!(
+        text.contains("task show t2") && text.contains("task show t3"),
+        "{text}"
+    );
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["tasks"]["done"] == 3);
+    assert_eq!(p.json(&["task", "show", "t2"])["generation"], 2);
+    assert_eq!(p.json(&["task", "show", "t3"])["generation"], 2);
+}
+
+#[test]
 fn report_separates_a_failed_attempt_from_a_refused_retry() {
     let p = team(5, 1);
     p.json(&["task", "CHECK_ARTIFACT"]);
@@ -158,7 +365,7 @@ fn pinned_and_current_permissions_must_both_allow_the_recipient() {
         let b = p.until(&["task", "list"], |b| {
             b["tasks"][0]["state"] != "queued" && b["tasks"][0]["state"] != "running"
         });
-        assert_eq!(b["tasks"][0]["error"], "recipient_denied");
+        assert_eq!(b["tasks"][0]["evidence"], "recipient_denied");
         assert_eq!(b["tasks"].as_array().unwrap().len(), 1);
     }
 }
@@ -344,7 +551,7 @@ fn ancestor_cycle_and_spent_budget_are_visible_to_waiter() {
         let b = p.until(&["task", "list"], |b| {
             b["tasks"][0]["state"] == "done" || b["tasks"][0]["state"] == "failed"
         });
-        assert_eq!(b["tasks"][1]["error"], error, "{b}");
+        assert_eq!(b["tasks"][1]["evidence"], error, "{b}");
         assert_eq!(b["tasks"][0]["evidence"], "Child failure reported");
         assert_eq!(p.json(&["status"])["pending_decisions"], 0);
     }
@@ -364,7 +571,13 @@ fn rejected_delegation_never_strands_the_parent() {
         let b = p.until(&["task", "list"], |b| {
             b["tasks"][0]["state"] == "failed" || b["tasks"][0]["state"] == "done"
         });
-        assert_eq!(b["tasks"][0]["error"], reason, "{b}");
+        let task = &b["tasks"][0];
+        assert_eq!(task["state"], "failed");
+        assert_eq!(
+            task["evidence"].as_str().or(task["error"].as_str()),
+            Some(reason),
+            "{b}"
+        );
         assert_eq!(b["tasks"].as_array().unwrap().len(), 1);
     }
 }

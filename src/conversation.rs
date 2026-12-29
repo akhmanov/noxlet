@@ -250,7 +250,7 @@ pub fn send(
         let th = if let Some(id) = task {
             let (th, title, scope): (i64, String, i64) = tx
                 .query_row(
-                    "SELECT thread,title,id FROM jobs WHERE delivery IS NULL AND 't'||id=?1",
+                    "SELECT thread,instruction,id FROM jobs WHERE delivery IS NULL AND 't'||id=?1",
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
@@ -369,20 +369,12 @@ fn post(
     }
     let kind = if ask { "question" } else { "message" };
     let sender = caller.map_or("operator", |c| &c.assignment.name);
-    let key = caller.map(|c| {
-        crate::decisions::revision(&json!([c.task, c.generation, kind, targets, text]).to_string())
-    });
-    if let Some(k) = &key
-        && let Some(id) = tx
-            .query_row("SELECT id FROM posts WHERE request_key=?1", [k], |r| {
-                r.get::<_, i64>(0)
-            })
-            .optional()?
-    {
-        return receipt(tx, id);
-    }
     let available = if let Some(c) = caller {
-        crate::collaboration::remaining(tx, c.task, team)? - i64::from(ask)
+        if ask {
+            crate::collaboration::continuation_space(tx, c, team)? - 1
+        } else {
+            crate::collaboration::remaining(tx, c.task, team)?
+        }
     } else {
         team.max_runs as i64
     };
@@ -404,7 +396,7 @@ fn post(
             caller.map(|c| c.task),
             caller.map(|c| c.generation),
             revision,
-            key,
+            Option::<String>::None,
             scope
         ],
     )?;
@@ -436,9 +428,6 @@ fn post(
         )?;
         let job = tx.last_insert_rowid();
         root.get_or_insert(job);
-        if ask && let Some(c) = caller {
-            tx.execute("UPDATE jobs SET waiting_for=?2 WHERE id=?1", [c.task, job])?;
-        }
     }
     let mut value = json!({"id":format!("m{id}"),"thread":format!("th{thread}"),"sender":sender,"kind":kind,"recipients":recipients});
     if let Some(job) = scope.or_else(|| caller.map(|c| c.task)) {
