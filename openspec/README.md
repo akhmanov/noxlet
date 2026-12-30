@@ -6,7 +6,10 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 
 | Change | Scope |
 | --- | --- |
-| [contain-worker-effects](changes/contain-worker-effects/proposal.md) | Worker effects, admission, live company overview and L14 readiness. |
+| [contain-worker-effects](changes/contain-worker-effects/evidence.md) | Worker effects, admission, live company overview and L14 results. |
+| [show-assigned-timeout](changes/show-assigned-timeout/evidence.md) | L14: pinned timeout caps in verbose task detail. |
+| [clarify-workspace-holds](changes/clarify-workspace-holds/evidence.md) | L14: distinguish workspace inspection from cycle settlement. |
+| [distinguish-cycle-history](changes/distinguish-cycle-history/evidence.md) | L14: recorded generations and historical guidance. |
 | [continue-inspected-work](changes/continue-inspected-work/proposal.md) | L13: one company queue, explicit workspaces, member deadlines and inspected timeout settlement. |
 | [close-inactive-cycle-questions](changes/close-inactive-cycle-questions/proposal.md) | Keep expired and cancelled cycle questions out of actionable decision queues. |
 | [read-fragmented-member-requests](changes/read-fragmented-member-requests/proposal.md) | Honor bounded member channel reads across loopback fragments. |
@@ -14,8 +17,8 @@ OpenSpec tracks work on Noxlet. `openspec list --json` counts checklist items; i
 | [fence-settled-replacements](changes/fence-settled-replacements/proposal.md) | Keep stopped recovery from abandoning a queued linked check. |
 | [show-recovery-disposition](changes/show-recovery-disposition/proposal.md) | Distinguish accepted replacements from unresolved failures in status and task lists. |
 | [recover-autonomous-execution](changes/recover-autonomous-execution/proposal.md) | Scoped child recovery, bounded retry and actionable escalation. |
-| [show-thread-task-scope](changes/show-thread-task-scope/evidence.md) | L11 first local candidate: identify a task note in a discussion. Awaiting integration. |
-| [show-decision-task-source](changes/show-decision-task-source/evidence.md) | L11 cumulative local candidate: task sources in verbose decision inventory. Awaiting integration. |
+| [show-thread-task-scope](changes/show-thread-task-scope/evidence.md) | L11 integrated: identify a task note in a discussion. |
+| [show-decision-task-source](changes/show-decision-task-source/evidence.md) | L11 integrated: task sources in verbose decision inventory. |
 | [show-task-prerequisites](changes/show-task-prerequisites/evidence.md) | L05 integrated: direct prerequisites in operator task detail. Blind user comparison still open. |
 | [distribute-prebuilt-releases](changes/distribute-prebuilt-releases/tasks.md) | Stable installation verification still open. |
 

@@ -124,6 +124,98 @@ fn plain(p: &Project, args: &[&str]) -> String {
 }
 
 #[test]
+fn stored_cycle_history_distinguishes_recorded_generations() {
+    let p = setup("tools: none", "5", "Synthetic replay");
+    let mut snapshot = serde_json::json!({
+        "id":"c1", "thread":"th1", "state":"held", "kind":"hold", "at":1700000000,
+        "max_runs":5, "expires_at":1700003600, "reason":"decision",
+        "operator_required":true, "pending_decisions":["d1"], "report_overdue":true
+    });
+    let mut stored = Vec::new();
+    for (sequence, generation) in [(1, 1), (2, 1), (3, 2)] {
+        snapshot["sequence"] = sequence.into();
+        snapshot["draining"] = (sequence == 3).into();
+        snapshot["unsettled"] = serde_json::json!([
+            {"job":"t2", "state":"failed", "generation":generation, "manager":"t1",
+             "failure_class":"execution", "error":"worker_exit", "effects":"unknown"},
+            {"job":"x3", "state":"queued", "generation":1},
+            {"job":"t4", "state":"queued", "generation":0},
+            {"job":"x5", "state":"queued"},
+            {"job":"t6", "state":"queued", "generation":null},
+            {"job":"t1", "state":"running", "generation":2}
+        ]);
+        p.db()
+            .execute(
+                "INSERT INTO cycle_reports VALUES(1,?1,?2)",
+                (sequence, snapshot.to_string()),
+            )
+            .unwrap();
+        stored.push(snapshot.clone());
+    }
+    let before = p.json(&["log"]);
+    let live = p.json(&["cycle", "show", "c1"]);
+    let history = plain(&p, &["cycle", "report", "c1"]);
+    let replay = plain(&p, &["cycle", "report", "c1", "--after", "1"]);
+    println!("Synthetic history:\n{history}After 1:");
+    for line in replay
+        .lines()
+        .filter(|l| l.starts_with("Report ") || l.contains("t2 ·"))
+    {
+        println!("{line}");
+    }
+    let reports = p.json(&["cycle", "report", "c1"]);
+    assert_eq!(reports["reports"], Value::Array(stored));
+    for report in reports["reports"].as_array().unwrap() {
+        println!("{}: {}", report["sequence"], report["unsettled"]);
+    }
+    assert_eq!(replay, &history[history.find("Report 2").unwrap()..]);
+    assert_eq!(
+        plain(&p, &["cycle", "report", "c1", "--after", "3"]).trim(),
+        "No entries."
+    );
+    assert_eq!(p.json(&["cycle", "show", "c1"]), live);
+    assert_eq!(p.json(&["log"]), before);
+    let failures: Vec<_> = history
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("t2 "))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            "t2 · failed · generation 1",
+            "t2 · failed · generation 1",
+            "t2 · failed · generation 2"
+        ]
+    );
+    assert!(history.contains("Final report was waiting for admitted work or reconciliation."));
+    for fact in [
+        "Report 1 · hold · 1700000000",
+        "execution · worker_exit · effects: unknown",
+        "x3 · queued · generation 1",
+        "t4 · queued · unclaimed",
+        "x5 · queued · generation unknown",
+        "t6 · queued · generation unknown",
+        "t1 · running · generation 2",
+        "Recovery belonged to t1",
+        "Operator attention was required",
+        "Pending decision: d1",
+        "Report was overdue",
+        "noxlet cycle show c1",
+    ] {
+        assert!(history.contains(fact), "{fact}");
+    }
+    for advice in [
+        "keep the supervisor running",
+        "Inspect",
+        "retry",
+        "requires supervision",
+    ] {
+        assert!(!history.contains(advice), "{advice}");
+    }
+}
+
+#[test]
 fn manager_replaces_failed_review_and_accepts_it_before_series_close() {
     let p = setup("tools: project, recovery: review", "5", "RECOVERY_REVIEW");
     p.json(&["start", "--trace"]);
@@ -149,6 +241,14 @@ fn manager_replaces_failed_review_and_accepts_it_before_series_close() {
     assert_eq!(manager["unsettled"][1]["manager"], "t1");
     assert_eq!(manager["unsettled"][1]["failure_class"], "execution");
     assert_eq!(s["operator_required"], false);
+    let history = plain(&p, &["cycle", "report", "c1"]);
+    let current = plain(&p, &["cycle", "show", "c1"]);
+    println!("Stored:\n{history}Live:\n{current}");
+    assert!(current.contains("c1 · finished"));
+    assert!(!history.contains("keep the supervisor running"));
+    assert!(history.contains("Recovery belonged to t1"));
+    assert!(history.contains("noxlet cycle show c1"));
+    assert!(history.contains("t2 #1 replaced by t3 · r1"));
     let status = plain(&p, &["status"]);
     assert!(!status.contains("worker_exit"), "{status}");
     assert!(status.contains("1 failed (1 resolved)"), "{status}");
@@ -636,6 +736,13 @@ fn inspection_refuses_non_writers_and_non_timeout_failures() {
             "cycle_conflict",
         );
         assert_eq!(p.json(&["log"]), before);
+        let status = plain(&p, &["status"]);
+        assert_eq!(
+            status.contains("task inspect t2 --generation 1"),
+            brief == "RECOVERY_BUG",
+            "{status}"
+        );
+        assert!(!status.contains("Timed-out work"));
         assert_eq!(
             p.json(&["decision", "list"])["records"],
             serde_json::json!([])
@@ -643,8 +750,7 @@ fn inspection_refuses_non_writers_and_non_timeout_failures() {
     }
 }
 
-#[test]
-fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
+fn stopped_writer_timeout() -> Project {
     let p = setup(
         "tools: project, timeout_seconds: 1",
         "4",
@@ -653,6 +759,71 @@ fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
     p.json(&["start"]);
     p.until(&["status"], |s| s["workspace_holds"][0]["job"] == "t2");
     p.json(&["stop"]);
+    p
+}
+
+#[test]
+fn workspace_hold_for_a_timed_out_delivery_offers_only_inspection() {
+    let p = team("tools: project, timeout_seconds: 1");
+    p.json(&["send", "--to", "check", "HANG"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["workspace_holds"][0]["job"] == "x1");
+    p.json(&["stop"]);
+    assert_eq!(
+        p.json(&["status"])["workspace_holds"][0]["error"],
+        "timeout"
+    );
+    let status = plain(&p, &["status", "--verbose"]);
+    assert!(
+        status.contains("task inspect x1 --generation 1"),
+        "{status}"
+    );
+    assert!(!status.contains("Timed-out work"));
+}
+
+#[test]
+fn workspace_hold_explains_inspection_before_releasing_only_the_hold() {
+    let p = stopped_writer_timeout();
+    let log = p.json(&["log"]);
+    let status = plain(&p, &["status"]);
+    assert!(
+        status.contains("noxlet task inspect t2 --generation 1 --reason"),
+        "{status}"
+    );
+    assert!(
+        status.contains("does not settle a cycle failure"),
+        "{status}"
+    );
+    assert!(
+        status.contains("noxlet guide") && status.contains("Timed-out work"),
+        "{status}"
+    );
+    assert!(!status.contains("cycle resolve"));
+    let guide = plain(&p, &["guide"]);
+    assert!(guide.contains("### Timed-out work") && guide.contains("unchanged instructions"));
+    assert_eq!(p.json(&["log"]), log);
+    p.inspect("t2");
+    assert!(!plain(&p, &["status"]).contains("task inspect"));
+    assert_eq!(
+        p.json(&["status"])["workspace_holds"],
+        serde_json::json!([])
+    );
+    let cycle = p.json(&["cycle", "show", "c1"]);
+    assert!(
+        cycle["unsettled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["job"] == "t2" && j["generation"] == 1),
+        "{cycle}"
+    );
+    assert_eq!(cycle["charged"], 2);
+    assert_eq!(p.json(&["task", "show", "t2"])["state"], "failed");
+}
+
+#[test]
+fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
+    let p = stopped_writer_timeout();
     let before = p.json(&["cycle", "show", "c1"]);
     assert_eq!(before["charged"], 2);
     assert_eq!(before["reserved"], 1);
@@ -684,6 +855,11 @@ fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
         .execute_batch("UPDATE jobs SET state='queued' WHERE id=1")
         .unwrap();
     let accepted = p.json(&args);
+    assert_eq!(
+        p.json(&["status"])["workspace_holds"],
+        serde_json::json!([])
+    );
+    assert_eq!(accepted["resolved"][0]["inspected_revision"], "rev1");
     assert_eq!(accepted["reserved"], 1);
     assert_eq!(accepted["charged"], 2);
     failure(
@@ -815,6 +991,45 @@ fn deadline_covers_acknowledgement_and_redirected_descendants() {
 }
 
 #[test]
+fn verbose_task_shows_pinned_timeout_cap_after_an_increase() {
+    for (setting, old_cap) in [("", 300), (", timeout_seconds: 120", 120)] {
+        let p = Project::new();
+        let configure = |timeout: &str| {
+            fs::write(
+                p.0.path().join("noxlet.yaml"),
+                format!("team: {{writer: {{instructions: Draft., tools: project{timeout}}}}}\n"),
+            )
+            .unwrap();
+        };
+        configure(setting);
+        p.json(&["task", "First draft"]);
+        configure(", timeout_seconds: 900");
+        p.json(&["task", "Second draft"]);
+        assert_eq!(p.json(&["team", "show", "writer"])["timeout_seconds"], 900);
+        assert!(!plain(&p, &["task", "list"]).contains("Pinned timeout cap"));
+
+        for (id, cap) in [("t1", old_cap), ("t2", 900)] {
+            let task = p.json(&["task", "show", id]);
+            assert_eq!(task["state"], "queued");
+            assert_eq!(task["generation"], 0);
+            if cap == 300 {
+                assert!(task["assignment"].get("timeout_seconds").is_none());
+            } else {
+                assert_eq!(task["assignment"]["timeout_seconds"], cap);
+            }
+            assert!(!plain(&p, &["task", "show", id]).contains("Pinned timeout cap"));
+            let detail = plain(&p, &["task", "show", id, "--verbose"]);
+            assert_eq!(p.json(&["task", "show", id, "--verbose"]), task);
+            let expected = format!("Pinned timeout cap: {cap} s");
+            assert!(
+                detail.lines().any(|line| line == expected),
+                "{id}: {detail}"
+            );
+        }
+    }
+}
+
+#[test]
 fn timeout_limits_are_bounded_and_can_be_shortened_after_intake() {
     let p = Project::new();
     let config = p.0.path().join("noxlet.yaml");
@@ -838,13 +1053,21 @@ fn timeout_limits_are_bounded_and_can_be_shortened_after_intake() {
     assert_eq!(p.json(&["team", "show", "writer"])["timeout_seconds"], 900);
     p.json(&["task", "HANG"]);
     set(1);
+    assert!(plain(&p, &["task", "show", "t1", "--verbose"]).contains("Pinned timeout cap: 900 s"));
     p.json(&["start"]);
     let t = p.until(&["task", "show", "t1"], |t| {
         t["state"] != "queued" && t["state"] != "running"
     });
     assert_eq!(t["error"], "timeout");
     assert_eq!(t["assignment"]["timeout_seconds"], 900);
+    let status = plain(&p, &["status"]);
+    assert!(
+        status.contains("Only for qualifying timed-out cycle children"),
+        "{status}"
+    );
+    assert!(!status.contains("cycle resolve"));
     assert_eq!(p.json(&["report"])["attempts"][0]["timeout_seconds"], 1);
+    assert!(plain(&p, &["task", "show", "t1", "--verbose"]).contains("Pinned timeout cap: 900 s"));
 }
 
 #[test]
@@ -863,6 +1086,11 @@ fn queued_replacement_rechecks_grant_after_restart() {
     let v = p.json(&["cycle", "show", "c1"]);
     assert_eq!(v["state"], "recovering");
     assert_eq!(v["operator_required"], false);
+    for command in [["cycle", "show", "c1"].as_slice(), &["cycle", "list"]] {
+        assert!(
+            plain(&p, command).contains("Recovery belongs to t1; keep the supervisor running.")
+        );
+    }
     assert_eq!(p.json(&["status"])["cycles"][0]["state"], "recovering");
     assert_eq!(p.json(&["status"])["cycles"][0]["operator_required"], false);
     assert!(

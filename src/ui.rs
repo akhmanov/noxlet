@@ -225,11 +225,17 @@ impl Ui {
             }
             return;
         }
-        if let Some(seq) = v["sequence"].as_i64() {
+        let sequence = v["sequence"].as_i64();
+        let historical = sequence.is_some();
+        if let Some(seq) = sequence {
             self.heading(&format!(
                 "Report {seq} · {} · {} UTC (Unix)",
                 text(&v["kind"]),
                 v["at"]
+            ));
+            self.hint(&format!(
+                "Stored snapshot. Before acting, check noxlet cycle show {}.",
+                text(&v["id"])
             ));
         }
         self.heading(&format!(
@@ -249,7 +255,11 @@ impl Ui {
         }
         if let Some(root) = v["current_root"].as_str() {
             self.field(
-                "Current",
+                if historical {
+                    "Root at report"
+                } else {
+                    "Current"
+                },
                 &format!(
                     "{} · {root} · {}",
                     v["ordinal"],
@@ -293,10 +303,18 @@ impl Ui {
             self.field("Next report", &format!("{t} (Unix UTC)"));
         }
         if v["report_overdue"] == true {
-            self.hint("Report overdue; catch-up requires supervision.");
+            self.hint(if historical {
+                "Report was overdue."
+            } else {
+                "Report overdue; catch-up requires supervision."
+            });
         }
         if v["draining"] == true {
-            self.hint("Waiting for admitted work or reconciliation before the final report.");
+            self.hint(if historical {
+                "Final report was waiting for admitted work or reconciliation."
+            } else {
+                "Waiting for admitted work or reconciliation before the final report."
+            });
         }
         for item in rows(&v["cycles"]) {
             self.line(
@@ -312,17 +330,23 @@ impl Ui {
             );
         }
         for j in rows(&v["unsettled"]) {
-            self.line(
-                2,
-                "",
-                &format!("{} · {}", text(&j["job"]), text(&j["state"])),
-            );
-            if v["state"] == "recovering"
-                && let Some(manager) = j["manager"].as_str()
-            {
-                self.hint(&format!(
-                    "Recovery belongs to {manager}; keep the supervisor running."
-                ));
+            let mut label = format!("{} · {}", text(&j["job"]), text(&j["state"]));
+            if historical {
+                match j["generation"].as_u64() {
+                    Some(0) => label.push_str(" · unclaimed"),
+                    Some(n) => label.push_str(&format!(" · generation {n}")),
+                    None => label.push_str(" · generation unknown"),
+                }
+            }
+            self.line(2, "", &label);
+            if let Some(manager) = j["manager"].as_str() {
+                if historical {
+                    self.line(4, "", &format!("Recovery belonged to {manager}."));
+                } else if v["state"] == "recovering" {
+                    self.hint(&format!(
+                        "Recovery belongs to {manager}; keep the supervisor running."
+                    ));
+                }
             }
             if let Some(class) = j["failure_class"].as_str() {
                 self.line(
@@ -337,10 +361,18 @@ impl Ui {
             }
         }
         if v["operator_required"] == true {
-            self.hint("Operator attention required. Inspect affected work before retrying.");
+            self.hint(if historical {
+                "Operator attention was required."
+            } else {
+                "Operator attention required. Inspect affected work before retrying."
+            });
         }
         for d in rows(&v["pending_decisions"]) {
-            self.hint(&format!("Inspect: noxlet decision show {}", text(d)));
+            if historical {
+                self.hint(&format!("Pending decision: {}", text(d)));
+            } else {
+                self.hint(&format!("Inspect: noxlet decision show {}", text(d)));
+            }
         }
         for item in rows(&v["resolved"]) {
             if let Some(rev) = item["inspected_revision"].as_str() {
@@ -805,6 +837,10 @@ impl Ui {
             if let Some(model) = &t.assignment.agent.model {
                 self.field("Pinned model", model);
             }
+            self.field(
+                "Pinned timeout cap",
+                &format!("{} s", t.assignment.agent.timeout()),
+            );
             self.field("Instructions", &t.assignment.agent.instructions);
         }
         if let Some(detail) = &t.evidence {
@@ -1476,12 +1512,27 @@ impl Ui {
         let issues = rows(&s["issues"]);
         for hold in rows(&s["workspace_holds"]) {
             let job = text(&hold["job"]);
-            self.line(0,WARN,&format!("Workspace held by {job} #{} · inspect effects while stopped: noxlet task inspect {job} --generation {} --reason ...",hold["generation"],hold["generation"]));
+            let generation = &hold["generation"];
+            self.line(0, WARN, &format!("Workspace held by {job} #{generation}"));
             self.path(
                 "Workspace",
                 hold["workspace"]
                     .as_str()
                     .map_or(project.root.as_path(), std::path::Path::new),
+            );
+            self.line(2, WARN, "Stop supervision, verify termination and inspect effects first. Reconcile uncertain ownership separately.");
+            if job.starts_with('t') && hold["error"] == "timeout" {
+                self.line(2, "", "Only for qualifying timed-out cycle children: check inspected-revision requirements in noxlet guide → Timed-out work.");
+            }
+            self.line(
+                2,
+                "",
+                "Inspection releases only this hold and does not settle a cycle failure:",
+            );
+            self.line(
+                2,
+                "",
+                &format!("noxlet task inspect {job} --generation {generation} --reason ..."),
             );
         }
         let questions = rows(&s["questions"]);

@@ -47,9 +47,16 @@ Use `status --watch` to follow the current objective, holds, waits, charges and 
 
 After a project writer fails, `workspace_holds` blocks further project launches there, including deliveries. Stop and inspect all effects. `task inspect t2 --generation 1 --reason "Verified partial output"` releases only that workspace hold. It neither settles the cycle nor retries the job. Inspect the remaining queue before restarting. Use `task reconcile` for lost ownership.
 
-Use `team show MEMBER` to check the configured `timeout_seconds` (1–3600, default 300) and `report --json` for the actual limit on each recorded launch. Increasing a member's limit does not extend an existing assignment.
+Before restarting, compare **Pinned timeout cap** in `task show ID --verbose` with the current `timeout_seconds` in `team show MEMBER` (1–3600 seconds, default 300). An attempt uses the smaller of the assignment cap and the member limit loaded at startup. Raising the setting does not extend queued assignments. After launch, check `report --task ID --json` for the acknowledged attempt's `timeout_seconds`.
 
-If a project writer times out, verify termination and inspect the effects before deciding whether work can continue. For an eligible failed child, a stopped operator can use `cycle resolve c1 t2 --generation 1 --inspected-revision REVISION --reason "What I verified"`. This records an inspection, keeps the failed attempt and its charge, and allows already funded work to proceed on restart. It does not approve the output. Escalate unresolved effects to the operator.
+To also settle a cycle failure, stop supervision, verify termination and inspect the files and external effects. Reconcile uncertain ownership first. Check `cycle show` and `task show` before choosing inspected-revision settlement:
+
+- The grant must be active or paused and unexpired. `cycle show` can display `held` with `Hold: recovery` for an active grant. A hold alone neither proves nor rules out eligibility. Only an unresolved child in the latest cycle qualifies, never a root or delivery.
+- Verify that the exact failed generation was an acknowledged project writer that timed out. It must have unchanged instructions, no review contract, no children, no outgoing posts and no recovery links.
+
+Preserve the revision and check that work can continue safely without replay. The operator can then use `cycle resolve c1 t2 --generation 1 --inspected-revision REVISION --reason "What I verified"` with the actual IDs, generation and a non-secret revision identifier. This releases the hold and settles the failure, keeping the failed attempt and its charge. This does not approve the output. Escalate unresolved effects to the operator.
+
+Already funded work can proceed on restart if the grant is active. Restarting does not resume a paused grant. The operator must explicitly run `cycle resume c1` with the actual series ID before funded work can launch.
 
 ## 2. Set up only what is needed
 

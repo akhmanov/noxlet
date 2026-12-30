@@ -14,4 +14,24 @@ Operator authorized one local trial of up to three hours or 60 launches, three c
 
 Company baseline `b590ea22030982a4a5e93b183ee279854d164501`, disposable HEAD `fa81eef2ee1e66ddcc9a414788166c818e7c4ab5`, identical source tree `31036b779a99b7bf986d300c8b9be2b33a909623`. Pinned controller `0.3.0-dev`, schema 20, SHA-256 `0c26f677575677da1fe2d5ddfc341f915aa341e8e0969e518c2529d04ff40452`. Replaced a sandbox-incompatible `ps` fixture assertion with a group existence check. Offline `just check` inside the inspection policy passed 184 Rust tests and all 48 OpenSpec items. Verified only the writer policy could write the candidate source directory. Private control data and the company source directory were inaccessible to trial worker probes.
 
-Started `c1` from the usual project and home with an empty queue, `--workspace` pointing to the disposable checkout, 30 per root and depth two. Verified the first active CEO assignment and budget through plain `status` in the company project. OpenCode 2.5.1; `niner/cx/gpt-6.3-astra#high` for leads, architect, UX and reviewer, `niner/cx/gpt-6.2-sol` for developer-1, tester, onboarding, research and release. Developer-2 excluded by the external launcher. Trial-only account copy and private ledger outside both checkouts. Final disposition pending.
+Started `c1` from the usual project and home with an empty queue, `--workspace` pointing to the disposable checkout, 30 per root and depth two. Verified the first active CEO assignment and budget through plain `status` in the company project. OpenCode 2.5.1; `niner/cx/gpt-6.3-astra#high` for leads, architect, UX and reviewer, `niner/cx/gpt-6.2-sol` for developer-1, tester, onboarding, research and release. Developer-2 excluded by the external launcher. Trial-only account copy and private ledger outside both checkouts.
+
+## L14 final disposition — independent receipt review
+
+The pinned controller's stopped `status`, `cycle show c1`, `cycle report c1`, `task list` and `decision list` agree for company `fe49c965c38ef7c04b69a91fc751aba4eb30be9ad640829ad95736235393f1ea`. The final snapshot was recorded 4,490 seconds after creation (1 h 14 min 50 s). Four periodic snapshots showed 10, 21, 29 and 40 charges. Final: 47/60 charged, acknowledged and measured, zero reserved or outside the series. All 21 tasks and nine deliveries completed, no workers, unresolved ownership, holds or pending decisions. The four developer assignments each ran once; t18 was a distinct correction. No operator rescue or duplicate writer launch was observed.
+
+Cross-checked the parent links, roles, explicit verdicts and cumulative product SHA-256 in each CTO, tester, reviewer and CPO result against the corresponding current CEO acceptance:
+
+| Outcome | CEO | CTO | Tester / reviewer | CPO | Product diff SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| Pinned assignment timeout before restart | t1 / r2 | t5 | t7 / t8 | t9 | `093b22dfbe1da15cd17ece5fba169924cd0056a73df2b56783a6a33d05908636` |
+| Workspace inspection versus cycle settlement | t11 / r4 | t14 | t19 / t20 | t21 | `56c80eb2204616a0c3d4a4385c08db4a9488a1359ab174714b503e20ad0b290e` |
+| Historical failure generations versus current advice | t23 / r6 | t26 | t28 / t29 | t30 | `ae748eb5c640f196b056b9dfd420a7880fd7aad7029349cb3f1acd198e028236` |
+
+The first review of outcome two blocked despite a passing test (t17 vs t16); t18 corrected the guide before both rechecks. For outcome three t28 could not reconstruct the preceding hash; t29 and t26 reported matching it independently. The final controller freeze matches r6. CTO reported 188 tests and 51 strict validations. The CEO finished because 13 calls could not cover the planned 24-call verification and correction allowance. The three local acceptances exceed the target of two. This review checked receipts, not a new build or an audit of every filesystem effect. History cases used synthetic repeats; unaided use and reduced incidents remain unproven. No integration, release or publication decision.
+
+## Independent source review and local integration
+
+After operator approval, verified all three stored patch hashes and compared the disposable tree and live cumulative diff with the r6 freeze. Applied only the cumulative diff to `d9eba4c`; the product SHA-256 matched r6 byte for byte before release preparation. Retained the three initiative records and owning changes. The trial account directory was removed and the company route settings matched the saved original.
+
+Reviewed `task show` against the pinned assignment and effective claim limit; traced `status` and watch through the same held job data and stopped inspection/settlement paths. Compared recorded `sequence` and `generation` with the live cycle snapshot and exclusive replay cursor. No new authorization or persistence path. `just --command cargo test --offline --locked --test control_loop -- recovery:: --test-threads=4` passed 31/31. A pre-existing CLI reference sentence about coordinator returns needs qualification for workspace holds in the release preparation.
