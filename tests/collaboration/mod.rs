@@ -485,15 +485,27 @@ fn fragmented_member_frame_is_bounded_and_only_complete_commands_commit() {
     write!(split, "{key} ").unwrap();
     // Observe the gap without exceeding the receive deadline. A nonblocking
     // accepted socket can reject the command before the second write.
-    split
-        .set_read_timeout(Some(Duration::from_millis(85)))
-        .unwrap();
     let mut byte = [0];
-    let gap = split.peek(&mut byte);
-    assert!(
-        matches!(gap,Err(ref e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::TimedOut)),
-        "premature response: {gap:?}"
-    );
+    let deadline = Instant::now() + Duration::from_millis(85);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if left.is_zero() {
+            break;
+        }
+        split.set_read_timeout(Some(left)).unwrap();
+        match split.peek(&mut byte) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            gap => panic!("premature response: {gap:?}"),
+        }
+    }
     split
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();

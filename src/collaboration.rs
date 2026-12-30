@@ -72,7 +72,11 @@ impl Channel {
                     return Err(stale());
                 }
                 socket.set_read_timeout(Some(remaining))?;
-                let n = socket.read(&mut buf).map_err(|_| stale())?;
+                let n = match socket.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(stale()),
+                };
                 if n == 0 || data.len() + n > MAX_FRAME || Instant::now() >= deadline {
                     return Err(stale());
                 }
