@@ -17,4 +17,4 @@
 ## 4. Trial and release readiness
 
 - [x] 4.1 Verify L14 isolation, route, launch allowance, time and reporting before live admission.
-- [ ] 4.2 Evaluate actual L14 outcomes, interventions and remaining v0.3.0 blockers.
+- [x] 4.2 Evaluate actual L14 outcomes, interventions and remaining v0.3.0 blockers.

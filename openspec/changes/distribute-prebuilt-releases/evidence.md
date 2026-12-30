@@ -25,3 +25,17 @@ The [tag workflow](https://github.com/akhmanov/noxlet/actions/runs/52538079105) 
 | Apple Silicon | `a690b68c2da2489ea4cc9d146a7c96de60cfb65c306c69d66d64da805aacd919` |
 | Linux x86-64 musl | `653b7c1cc67b1282ae701917f502173c6ba013295e9fd5168c9a0f485df19ee2` |
 | Linux ARM64 musl | `2ab6873d9df28b593bdceab59682213c641d7c8db0428e869c8944ae2e97ad88` |
+
+## 0.3.0 local candidate
+
+Source `1261e0ff41e146e50b65268243d1b611bd0f8158`, schema 20, 2026-12-30. These are local builds, not hosted release digests. Apple Silicon: `CARGO_NET_OFFLINE=true just package`, `sh scripts/check-package.sh`, ad hoc `codesign --verify`, embedded guide and install-text comparison passed. The executable printed 0.3.0 and SHA-256 `d90712e31c071b28f46a77acd5674e63de3b29128b70fb848ae6e77425b25747`. No Developer ID signature or notarization.
+
+Rehearsed the explicit 19 → 20 upgrade using the published 0.2.0 Apple Silicon archive checked against the digest above. The new reader refused the stopped old queue without changing it. The upgrade preserved an unanswered approval and event history, launched no worker and was byte-idempotent on repeat. The old reader refused schema 20. Answered the old approval, delegated a separate workspace assignment to a fixture, answered its question and confirmed five generations. Restoring the stopped backup with the previous executable reproduced the original tasks, questions, log and database hash. A second fixture refused upgrade while active and retained a failed writer hold across upgrade until stopped inspection.
+
+Built the same tracked tree in Alpine 3.24 containers with an init process, native ARM64 and emulated x86-64. Both ran `cargo test --locked --all-targets` (165 + 23 passed), `python3 scripts/package.py` and `sh scripts/check-package.sh`. Rechecked each sidecar, archive contents, install guide, musl notices, executable digest and embedded guide in clean network-disabled containers. An earlier ARM64 package installation hit a transient GCC extraction error. The initial x86-64 test interruption is recorded [here](../read-fragmented-member-requests/evidence.md#030-candidate). Hosted native builds and publication remain pending.
+
+| Local 0.3.0 archive | SHA-256 |
+| --- | --- |
+| Apple Silicon | `ef70100fc5c64a0ed07206459051af3fe3095dee44d6678042025084b5f8fc1e` |
+| Linux ARM64 musl | `ea0ed41659c9af69ff6575e32ae99f0837b00a012c8b469e8e55e7b8d42ddfe5` |
+| Linux x86-64 musl | `41405e0f0a5ffc9af3053bc7109f984707657291c1da92d5f7739083fc16f914` |
