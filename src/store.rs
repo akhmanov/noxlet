@@ -74,7 +74,7 @@ pub fn initialize(project: &Project) -> Result<(), Error> {
 }
 // Old supervisors ignore workspace and timeout metadata. Fence them out
 // before admitting any new assignments, without rewriting the existing queue.
-pub fn upgrade(project: &Project) -> Result<(), Error> {
+pub fn upgrade(project: &Project) -> Result<bool, Error> {
     if !exists(project)? {
         return Err(Error::new(
             "upgrade_conflict",
@@ -87,7 +87,8 @@ pub fn upgrade(project: &Project) -> Result<(), Error> {
         OpenFlags::SQLITE_OPEN_READ_WRITE,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    validate(&tx, 19)?;
+    let current = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == VERSION;
+    validate(&tx, if current { VERSION } else { 19 })?;
     // Versions 19 and 20 have identical DDL. Names alone cannot detect missing columns.
     let definitions = |db: &Connection| {
         db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name")?
@@ -99,7 +100,7 @@ pub fn upgrade(project: &Project) -> Result<(), Error> {
     if definitions(&tx)? != definitions(&expected)? {
         return Err(Error::new(
             "unsupported_schema",
-            "Expected an intact schema 19 queue",
+            "Expected an intact Noxlet queue",
         ));
     }
     let safe:bool=tx.query_row("SELECT state='stopped' AND owner IS NULL
@@ -119,6 +120,9 @@ pub fn upgrade(project: &Project) -> Result<(), Error> {
             "Queue integrity check failed",
         ));
     }
+    if current {
+        return Ok(false);
+    }
     let mut stmt = tx.prepare("SELECT assignment FROM jobs")?;
     for step in stmt.query_map([], |r| r.get::<_, Step>(0))? {
         let step = step?;
@@ -132,7 +136,7 @@ pub fn upgrade(project: &Project) -> Result<(), Error> {
     drop(stmt);
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 fn open(project: &Project, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = connect(&project.state.join(DATABASE), flags)?;
@@ -485,8 +489,9 @@ pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
                 (CASE WHEN j.delivery IS NULL THEN 't' ELSE 'x' END)||j.id AS job_id,
                 r.generation,r.member,r.state,r.route,j.assignment->>'adapter',r.pid IS NOT NULL,
                 d.error,d.bytes,d.resumed,o.elapsed_ms,o.input_tokens,o.output_tokens,o.cost,
-                d.steps,d.tool_calls,d.cache_read,d.cache_write,d.timeout_seconds
+                d.steps,d.tool_calls,d.cache_read,d.cache_write,d.timeout_seconds,'c'||c.series
          FROM runs r JOIN jobs j ON j.id=r.task JOIN jobs root ON root.id=coalesce(j.root,j.id)
+         LEFT JOIN cycles c ON c.root=root.id
          LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation
          LEFT JOIN details d ON d.job=job_id AND d.generation=r.generation
          WHERE r.generation>0 ORDER BY r.task,r.generation")?;
@@ -504,7 +509,7 @@ pub fn attempts(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
             "input_tokens":r.get::<_,Option<i64>>(12)?,"output_tokens":r.get::<_,Option<i64>>(13)?,
             "cost":r.get::<_,Option<f64>>(14)?,"steps":r.get::<_,Option<i64>>(15)?,
             "tool_calls":r.get::<_,Option<i64>>(16)?,"cache_read_tokens":r.get::<_,Option<i64>>(17)?,
-            "cache_write_tokens":r.get::<_,Option<i64>>(18)?,"timeout_seconds":r.get::<_,Option<i64>>(19)?
+            "cache_write_tokens":r.get::<_,Option<i64>>(18)?,"timeout_seconds":r.get::<_,Option<i64>>(19)?,"series":r.get::<_,Option<String>>(20)?
         }))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -570,8 +575,9 @@ pub fn report(project: &Project) -> Result<Value, Error> {
     let attempts = attempts(&tx, live)?;
     let attention = attention(&tx, &attempts, live)?;
     let (usage, requests) = usage(&attempts);
+    let outside = attempts.iter().filter(|a| a["series"].is_null()).count();
     Ok(
-        json!({"project_id":project.id,"tasks":tasks,"usage":usage,"requests":requests,"attempts":attempts,"attention":attention}),
+        json!({"project_id":project.id,"tasks":tasks,"usage":usage,"requests":requests,"attempts":attempts,"attention":attention,"outside_series":outside}),
     )
 }
 
@@ -613,6 +619,14 @@ pub fn recover(
             return Err(conflict());
         }
         crate::cycle::allow(&tx, task)?;
+        if crate::recovery::holds(&tx)?.iter().any(|h| h["job"] == id) {
+            return Err(Error::new(
+                "inspection_required",
+                format!(
+                    "Verify termination and effects, then use noxlet task inspect {id} --generation {attempt} --reason ... before retry"
+                ),
+            ));
+        }
         // A linked replacement owns any further work. Never queue both sides of the link.
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE type IN ('recovery.replaced','cycle.resolved')
             AND data->>'task_id'=?1 AND data->>'generation'=?2)",params![id,attempt],|r|r.get::<_,bool>(0))? {

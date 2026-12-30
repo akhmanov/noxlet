@@ -69,6 +69,14 @@ The company still owns team settings, trust, budgets, sessions, decisions and th
 
 Use only a trusted workspace: this chooses a working directory, not an OS sandbox or a verified content revision. Native tools may load files from that directory. Noxlet supplies absolute paths to assigned skills in the company or configured user catalog; resolve skill resources beside their source. Keep credentials and state outside the workspace. Use a separate directory for each simultaneous writer.
 
+### Observe the company
+
+Run `noxlet status --watch` from the company project. This operator-only read refreshes every two seconds, even while stopped. Ctrl-C ends observation, not supervision. `--json` streams one snapshot per line. Use `log --follow --after N` for durable event replay. `--version --verbose` prints the schema and binary SHA-256; a repeated `init --upgrade` on an intact stopped current queue reports `upgraded: false`.
+
+Status shows the objective title, current root, active workers, waits, time, charges and reservations, next report and latest recorded choice. `ready` counts eligible queued work before startup policy and capacity checks. `frozen` counts queued, waiting or blocked jobs in closed grants. Decisions are not proof of acceptance. Approval prompts identify the target, requested tools and pinned timeout cap; actual runs may have a shorter limit. `worker list` and `report --task ID --json` show acknowledged limits.
+
+Addressed operator `send --task` and `ask --task` deliveries inside a series reserve and consume that root's and series' allowance. A paused, cancelled, expired or superseded root refuses new deliveries. An unaddressed task note is context only. An ordinary thread message with recipients or subscribers starts independent work at the company root. Check `series` on receipts and attempts and `outside_series` (all charged generations outside any grant in this queue). A series ceiling does not cover independent work.
+
 ### Decisions and older configurations
 
 Titles and answers must be nonempty single lines without control characters. `decision discuss d1 "Comment"` adds context without answering. Only the explicit answer reaches the worker. A changed instruction requires fresh guidance; `decision show` retains previous answers and identifies the requester. A competing or stale answer fails with `decision_conflict`.
@@ -487,6 +495,14 @@ The default `NOXLET_PROFILE=no-tools` uses a dedicated directory and an OpenCode
 Use `adapter: claude-code` with an explicit Claude model ID or alias, `tools: none` and optional `effort: low`, `medium` or `high`. Set `NOXLET_CLAUDE_CODE` to the absolute executable path. The optional operator variable `NOXLET_CLAUDE_API_KEY` is forwarded as `ANTHROPIC_API_KEY` only to Claude invocations. `--bare` skips personal OAuth and keychain settings. Noxlet uses `--print --output-format json --strict-mcp-config --tools ""` and checks session identity, result subtype, `is_error` and exit status. Startup probes every configured adapter. No automatic fallback across adapters. Claude is fixture-qualified; live inference has not been verified.
 
 ## Retry and reconciliation
+
+An acknowledged project writer failure or interruption holds further project-tool launches at that exact workspace in this queue, including deliveries, previously queued siblings and returning coordinators. Text-only work and other directories remain eligible. A declared `recovery: review` contract is trusted and does not create a writer hold. `status` lists `workspace_holds`. Already running work may still drain. Stop supervision, verify termination and inspect changes, background processes and external effects. For a qualifying timed-out child use `cycle resolve --inspected-revision` above to also settle that failure. Otherwise record an inspection only:
+
+```sh
+noxlet task inspect t2 --generation 1 --reason 'Verified termination and reviewed partial draft'
+```
+
+Use the actual task or delivery ID and generation. This leaves the failure, grant and charges intact. Check queued work before restarting. A retry is a separate operator action. Identical autonomous instructions to the same writer in that request are refused even with a new key after inspection. This check cannot identify paraphrases. The monitor starts at launch, including acknowledgement time. It terminates the worker process group on timeout and fences uncertain exits. A process that leaves the group or a remote operation is outside that guarantee.
 
 Stop supervision first. A lost owner or unconfirmed process exit blocks dispatch. Inspect `status --json`, `task list --json` and event history, then verify the process and its effects have stopped. Use the actual generation. For deliveries get the `xN` ID and generation from `thread show --json`:
 

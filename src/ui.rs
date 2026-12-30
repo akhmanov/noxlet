@@ -854,6 +854,12 @@ impl Ui {
             text(&v["thread"]),
             text(&v["id"])
         ));
+        if !recipients.is_empty() {
+            self.field(
+                "Budget",
+                v["series"].as_str().unwrap_or("Independent request"),
+            );
+        }
     }
 
     pub fn answer(&self, v: &Value, in_chat: bool) {
@@ -1128,6 +1134,24 @@ impl Ui {
             self.hint(&format!("Parent: noxlet task show {parent}"));
         }
     }
+    fn approval_scope(&self, d: &Value) {
+        if let Some(w) = d["workspace"].as_str() {
+            self.path("Workspace", w.as_ref());
+        } else {
+            self.field(
+                "Workspace",
+                if d["tools"] == "project" {
+                    "Company root"
+                } else {
+                    "Restricted"
+                },
+            );
+        }
+        self.field(
+            "Assignment cap",
+            &format!("{} s · tools: {}", d["timeout_seconds"], text(&d["tools"])),
+        );
+    }
     pub fn question(&self, d: &Value, detail: bool) {
         let id = text(&d["id"]);
         let task = text(&d["task_id"]);
@@ -1137,6 +1161,9 @@ impl Ui {
             who(text(&d["requester"]))
         };
         self.heading(&format!("{id} · {requester} · {task}"));
+        if d["approval"] == true {
+            self.approval_scope(d);
+        }
         if detail || self.verbose || d["approval"] == true {
             self.field("Assignment", text(&d["instruction"]));
         }
@@ -1204,6 +1231,11 @@ impl Ui {
             list.iter()
                 .map(|w| {
                     let mut title = text(&w["title"]).to_owned();
+                    title += &format!(
+                        " · {} · {} s limit",
+                        w["series"].as_str().unwrap_or("independent"),
+                        w["timeout_seconds"]
+                    );
                     if self.verbose {
                         title += &format!(
                             " · {} · {} · PID {} · generation {}",
@@ -1221,6 +1253,14 @@ impl Ui {
             if let Some(path) = w["workspace"].as_str() {
                 self.path(&format!("Workspace {}", text(&w["task_id"])), path.as_ref());
             }
+        }
+    }
+
+    pub fn refresh(&self) {
+        if self.tty {
+            print!("\x1b[2J\x1b[H");
+        } else {
+            println!();
         }
     }
 
@@ -1287,6 +1327,17 @@ impl Ui {
                 },
             );
         }
+        if s["frozen"] != 0 {
+            self.field("Frozen", &format!("{} in closed series", s["frozen"]));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let until = |at: i64| {
+            let seconds = (at - now).max(0);
+            format!("{}m {:02}s", seconds / 60, seconds % 60)
+        };
         for item in rows(&s["cycles"]) {
             self.line(
                 0,
@@ -1297,6 +1348,72 @@ impl Ui {
                     text(&item["state"]),
                     text(&item["root"]),
                     text(&item["id"])
+                ),
+            );
+            self.field("Objective", text(&item["objective"]));
+            if item["current"] != item["objective"] {
+                self.field("Current", text(&item["current"]));
+            }
+            self.field(
+                "Launches",
+                &format!(
+                    "{} / {} charged · {} reserved · {} remaining",
+                    item["charged"], item["max_runs"], item["reserved"], item["remaining"]
+                ),
+            );
+            if let Some(at) = item["next_report_at"].as_i64() {
+                self.field("Time left", &until(item["expires_at"].as_i64().unwrap()));
+                self.field(
+                    "Next report",
+                    if item["report_overdue"] == true {
+                        "Overdue".into()
+                    } else {
+                        until(at)
+                    }
+                    .as_str(),
+                );
+            }
+            if let Some(path) = item["workspace"].as_str() {
+                self.path("Workspace", path.as_ref());
+            }
+            if let Some(reason) = item["reason"].as_str() {
+                self.field("Hold", reason);
+            }
+            if item["operator_required"] == true {
+                self.hint("Operator attention required.");
+            }
+        }
+        if s["outside_series"] != 0 {
+            self.field(
+                "Outside series",
+                &format!("{} charged attempts", s["outside_series"]),
+            );
+        }
+        for w in rows(&s["waiting"]) {
+            let after = rows(&w["after"])
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.field(
+                "Waiting",
+                &format!(
+                    "{} · {} · {}",
+                    who(text(&w["member"])),
+                    text(&w["id"]),
+                    if after.is_empty() { "operator" } else { &after }
+                ),
+            );
+        }
+        let latest = &s["latest_decision"];
+        if !latest.is_null() {
+            self.field(
+                "Latest decision",
+                &format!(
+                    "{} · {} · {}",
+                    text(&latest["id"]),
+                    who(text(&latest["author"])),
+                    text(&latest["title"])
                 ),
             );
         }
@@ -1357,6 +1474,16 @@ impl Ui {
             self.workers(workers);
         }
         let issues = rows(&s["issues"]);
+        for hold in rows(&s["workspace_holds"]) {
+            let job = text(&hold["job"]);
+            self.line(0,WARN,&format!("Workspace held by {job} #{} · inspect effects while stopped: noxlet task inspect {job} --generation {} --reason ...",hold["generation"],hold["generation"]));
+            self.path(
+                "Workspace",
+                hold["workspace"]
+                    .as_str()
+                    .map_or(project.root.as_path(), std::path::Path::new),
+            );
+        }
         let questions = rows(&s["questions"]);
         if !issues.is_empty() || !questions.is_empty() || !s["blocked_route"].is_null() {
             self.heading("Needs your attention");
@@ -1384,6 +1511,7 @@ impl Ui {
                 );
                 if d["approval"] == true {
                     self.line(2, "", text(&d["instruction"]));
+                    self.approval_scope(d);
                 }
             }
             if !questions.is_empty() {
@@ -1418,7 +1546,7 @@ impl Ui {
         } else if state == "stopped"
             && let Some(config) = config
         {
-            if s["tasks"]["queued"] != 0 || s["deliveries"]["queued"] != 0 {
+            if s["ready"].as_i64().unwrap_or(0) > 0 {
                 self.hint("Run noxlet start to begin processing.");
             } else if s["tasks"].as_object().unwrap().values().all(|n| *n == 0) {
                 self.hint("No tasks in this project and home. Expected existing work? Compare both paths with trusted launch details before submitting.");
@@ -1440,6 +1568,15 @@ impl Ui {
         if tasks.is_empty() && attention.is_empty() && requests.is_empty() {
             self.hint("No tasks or worker runs to report.");
             return;
+        }
+        if rows(&report["attempts"])
+            .iter()
+            .any(|a| !a["series"].is_null())
+        {
+            self.field(
+                "Outside series",
+                &format!("{} charged attempts", report["outside_series"]),
+            );
         }
         if !attention.is_empty() && self.tty {
             self.heading("Exceptions and unfinished work");

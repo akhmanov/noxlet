@@ -215,7 +215,7 @@ impl Route {
     ) -> Result<(Child, usize, Option<String>), Error> {
         let model = claim.route.as_str();
         let mut cmd = command(project, &self.executable);
-        cmd.current_dir(dir);
+        cmd.current_dir(dir).process_group(0);
         if let Some(home) = self.connection_home(model) {
             cmd.env("HOME", home);
         }
@@ -429,7 +429,7 @@ fn parse(
     bytes: &[u8],
     success: bool,
     restricted: bool,
-    trace: bool,
+    trace_limit: Option<u64>,
 ) -> (Outcome, Option<String>, Usage) {
     let invalid = || (Outcome::Failed("invalid_output"), None, Usage::default());
     let Ok(stream) = std::str::from_utf8(bytes) else {
@@ -441,7 +441,7 @@ fn parse(
     let mut finished = false;
     let mut usage = Usage::default();
     let mut tools = 0;
-    let mut detail = trace.then(crate::trace::Steps::default);
+    let mut detail = trace_limit.map(crate::trace::Steps::new);
     for line in stream.lines() {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return invalid();
@@ -642,38 +642,55 @@ async fn capture(
 pub async fn observe(
     mut child: Child,
     stop: oneshot::Receiver<()>,
-    limit: Duration,
+    deadline: tokio::time::Instant,
     claude: bool,
     restricted: bool,
-    trace: bool,
+    trace_limit: Option<u64>,
 ) -> (Outcome, Option<String>, Usage) {
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, killpg},
+        unistd::Pid,
+    };
+    let group = Pid::from_raw(child.id().unwrap() as i32);
+    let gone = || killpg(group, None) == Err(Errno::ESRCH);
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let reason = tokio::select! {
+        biased;
+        _ = stop => Outcome::Interrupted,
+        _ = tokio::time::sleep_until(deadline) => Outcome::Failed("timeout"),
         result = async {tokio::try_join!(capture(&mut stdout,restricted),async {
             let (exit,_)=tokio::join!(child.wait(),drain(&mut stderr,0));
             exit.map_err(|_|Outcome::Ambiguous)
         })} => match result {
             Ok((bytes,exit))=>{
-                if claude {return parse_claude(&bytes,exit.success());}
-                return parse(&bytes,exit.success(),restricted,trace);
+                if !gone(){Outcome::Ambiguous}
+                else if claude {return parse_claude(&bytes,exit.success());}
+                else {return parse(&bytes,exit.success(),restricted,trace_limit);}
             },
             Err(reason)=>reason,
         },
-        _ = stop => Outcome::Interrupted,
-        _ = tokio::time::sleep(limit) => Outcome::Failed("timeout"),
     };
-    // An exited direct child is not sufficient if another process still holds its pipes.
+    // EOF alone says nothing about descendants with redirected descriptors.
+    let leader_exited = child.try_wait().is_ok_and(|s| s.is_some());
     let result = match timeout(Duration::from_secs(2), async {
-        if child.try_wait()?.is_none() {
-            child.kill().await?;
-        }
+        let _ = killpg(group, Signal::SIGKILL);
+        child.wait().await?;
         tokio::join!(drain(stdout, 0), drain(stderr, 0));
+        while !gone() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         Ok::<_, std::io::Error>(())
     })
     .await
     {
-        Ok(Ok(())) => reason,
+        Ok(Ok(()))
+            if !leader_exited
+                || !matches!(reason, Outcome::Interrupted | Outcome::Failed("timeout")) =>
+        {
+            reason
+        }
         _ => Outcome::Ambiguous,
     };
     (result, None, Usage::default())

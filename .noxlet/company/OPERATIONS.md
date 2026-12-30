@@ -12,6 +12,8 @@ Leads can inspect current work via the member CLI. The operator supplies trial l
 
 ## One wait for two ready checks
 
+For company trials use the assigned workspace. The operator observes `status --watch` from the company project. A held workspace means wait for operator inspection, not a request to repeat the work under another key or via a message. Report outcomes per approved grant: accepted changes, first-pass verdicts, elapsed time, charges per accepted result, rework, recovery, interventions, duplicate effects and verification coverage. Report missing evidence explicitly.
+
 When neither answer can change the other brief, check `status` for room for both workers, your return and remaining acceptance checks. Stay within the operator's separate allowance. Issue two separately labeled `task --to MEMBER --key KEY` assignments with distinct keys. Use the actual receipts in one `yield --after t2,t3` and end the turn. Match each result to its ID, brief and revision on return. Hold on missing evidence, failures or dissent requiring resolution. If a submission is uncertain, inspect receipts and replay only the identical keyed request when necessary. Preserve any confirmed child if the other is refused.
 
 Never wait to fill a pair, combine contexts or overlap writers. Keep sequential review for dependent, ambiguous or high-consequence steps. Revert on lost attribution or lower quality. [L09](../../openspec/changes/observe-agent-execution/l09/results.md) measured short independent pairs on one slot; engineering handoffs need their own evaluation.

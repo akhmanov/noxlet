@@ -214,7 +214,8 @@ pub fn list(conn: &Connection, id: Option<&str>) -> Result<Vec<Value>, Error> {
         "SELECT id,task,generation,revision,instruction,question,options,recommendation,answer,superseded,
             (SELECT member FROM runs WHERE task=decisions.task AND generation=decisions.generation),
             (SELECT json_group_array(comment ORDER BY id) FROM discussions WHERE decision=decisions.id),gate,
-            task IN ({CLOSED_TASKS}) AS closed
+            task IN ({CLOSED_TASKS}) AS closed,
+            (SELECT assignment FROM jobs WHERE id=decisions.task)
          FROM decisions WHERE (?1 IS NULL AND answer IS NULL AND NOT superseded AND NOT closed) OR 'd'||id=?1
          ORDER BY id",
     ))?;
@@ -232,7 +233,9 @@ pub fn list(conn: &Connection, id: Option<&str>) -> Result<Vec<Value>, Error> {
         let options: String = r.get(6)?;
         let options: Value =
             serde_json::from_str(&options).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let step:crate::assignment::Step=r.get(14)?;
         Ok(json!({
+            "workspace":step.workspace.as_ref().map(|w|&w.path),"tools":step.agent.tools,"timeout_seconds":step.agent.timeout(),
             "id": format!("d{}",r.get::<_,i64>(0)?),
             "task_id": format!("t{}",r.get::<_,i64>(1)?),
             "generation": r.get::<_,i64>(2)?,

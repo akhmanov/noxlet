@@ -39,6 +39,15 @@ fn keyed_operations_survive_yield_and_synthesis_does_not_repeat_work() {
     let failed = p.until(&["task", "show", "t1"], |t| t["state"] == "failed");
     assert_eq!(failed["error"], "invalid_result");
     p.json(&["stop"]);
+    p.json(&[
+        "task",
+        "inspect",
+        "t1",
+        "--generation",
+        "2",
+        "--reason",
+        "Verified prior draft before synthesis",
+    ]);
     p.json(&["task", "retry", "t1", "--synthesis-only"]);
     p.json(&["start", "--trace"]);
     let t = p.until(&["task", "show", "t1"], |t| {
@@ -54,7 +63,7 @@ fn keyed_operations_survive_yield_and_synthesis_does_not_repeat_work() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     assert_eq!(p.json(&["decision", "show", "r1"])["superseded_by"], "r2");
     assert_eq!(p.json(&["report"])["requests"][0]["runs"], 4);
@@ -212,6 +221,7 @@ fn report_separates_a_failed_attempt_from_a_refused_retry() {
     let p = team(5, 1);
     p.json(&["task", "CHECK_ARTIFACT"]);
     p.json(&["start"]);
+    p.inspect_and_resume("t2");
     p.until(&["status"], |s| s["tasks"]["done"] == 1);
     p.json(&["stop"]);
     p.json(&["task", "retry", "t2"]);
@@ -237,6 +247,7 @@ fn report_keeps_child_failure_and_partial_usage_after_retry() {
     let p = team(5, 1);
     p.json(&["task", "CHECK_ARTIFACT"]);
     p.json(&["start"]);
+    p.inspect_and_resume("t2");
     p.until(&["status"], |s| {
         s["tasks"]["done"] == 1 && s["tasks"]["failed"] == 1
     });
@@ -413,6 +424,7 @@ fn retries_cannot_bypass_the_persisted_request_budget() {
     p.json(&["start"]);
     p.until(&["status"], |s| s["tasks"]["failed"] == 1);
     p.json(&["stop"]);
+    p.inspect("t1");
     failure(
         p.command(&["task", "retry", "t1"]).output().unwrap(),
         "run_limit",
@@ -605,6 +617,7 @@ fn ancestor_cycle_and_spent_budget_are_visible_to_waiter() {
         let p = team(runs, 3);
         p.json(&["task", title]);
         p.json(&["start"]);
+        p.inspect_and_resume("t2");
         let b = p.until(&["task", "list"], |b| {
             b["tasks"][0]["state"] == "done" || b["tasks"][0]["state"] == "failed"
         });

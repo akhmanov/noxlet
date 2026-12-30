@@ -65,12 +65,12 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     }
     crate::store::wake_due(&tx, team)?;
     let candidate=tx.query_row(
-        "SELECT j.id,j.instruction,j.generation,d.revision,d.id,j.assignment,j.thread,j.delivery,j.retry_base,j.synthesis
+        &format!("SELECT j.id,j.instruction,j.generation,d.revision,d.id,j.assignment,j.thread,j.delivery,j.retry_base,j.synthesis
          FROM eligible_jobs j LEFT JOIN decisions d ON d.id=(SELECT max(id) FROM decisions WHERE task=j.id AND NOT superseded)
            WHERE ((j.state='queued' AND (d.id IS NULL OR d.answer IS NOT NULL)) OR (j.state='waiting' AND d.instruction<>j.instruction))
            AND NOT EXISTS(SELECT 1 FROM cycles c JOIN series s ON c.series=s.id WHERE c.root=coalesce(j.root,j.id)
                AND (s.state<>'active' OR unixepoch() NOT BETWEEN s.observed AND s.expires-1))
-         ORDER BY j.id LIMIT 1",
+         AND NOT {} ORDER BY j.id LIMIT 1",crate::recovery::held_sql()),
          [], |r| Ok((
              r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?,
              r.get::<_,Option<String>>(3)?, r.get::<_,Option<i64>>(4)?, r.get::<_,Step>(5)?,
@@ -127,7 +127,16 @@ pub fn claim(db: &mut Connection, team: &crate::team::Team) -> Result<Option<Cla
     }
     let generation = previous + 1;
 
-    let refusal = if !crate::collaboration::authorized(&tx, task, team)?
+    let autonomous:bool=tx.query_row("SELECT parent IS NOT NULL OR EXISTS(SELECT 1 FROM posts WHERE id=j.delivery AND origin IS NOT NULL) FROM jobs j WHERE id=?1",[task],|r|r.get(0))?;
+    let refusal = if autonomous
+        && retry_base == 0
+        && let Err(e) = crate::recovery::check_effects(&tx, &assignment, Some(task), &title, None)
+    {
+        if e.code != "recovery_conflict" {
+            return Err(e);
+        }
+        Some("recovery_conflict")
+    } else if !crate::collaboration::authorized(&tx, task, team)?
         || !crate::recovery::dispatch(&tx, team, task)?
     {
         Some("policy_denied")

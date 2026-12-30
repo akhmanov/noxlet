@@ -36,12 +36,19 @@ pub fn prompt(
 
 #[derive(Default)]
 pub struct Steps {
+    pub limit_ms: u64,
     pub start: Option<u64>,
     pub rows: Vec<Value>,
     tools: Vec<Value>,
 }
 
 impl Steps {
+    pub fn new(limit_ms: u64) -> Self {
+        Self {
+            limit_ms,
+            ..Self::default()
+        }
+    }
     pub fn tool(&mut self, part: &Value) {
         let category = match part["tool"].as_str() {
             Some("bash" | "shell") => "shell",
@@ -57,7 +64,7 @@ impl Steps {
             .as_u64()
             .zip(time["start"].as_u64())
             .and_then(|(end, start)| end.checked_sub(start))
-            .filter(|n| *n <= 300_000);
+            .filter(|n| *n <= self.limit_ms);
         let success = match state["status"].as_str() {
             Some("completed") => Some(true),
             Some("error") => Some(false),
@@ -75,7 +82,7 @@ impl Steps {
             .start
             .take()
             .and_then(|start| event["timestamp"].as_u64()?.checked_sub(start))
-            .filter(|n| *n <= 300_000);
+            .filter(|n| *n <= self.limit_ms);
         self.rows.push(json!({"step":self.rows.len()+1,"elapsed_ms":ms,
             "tools":std::mem::take(&mut self.tools),"input_tokens":counter(&tokens["input"]),
             "output_tokens":counter(&tokens["output"]),"cache_read_tokens":counter(&tokens["cache"]["read"]),
@@ -189,8 +196,10 @@ impl Options {
              r.generation,r.member,r.state,r.pid IS NOT NULL,r.queue_ms,r.retry,o.elapsed_ms,
              r.prompt_trace,CASE WHEN ?4 THEN o.step_trace END,CASE WHEN ?5 THEN o.command_trace END,
              (CASE WHEN parent.delivery IS NULL THEN 't' ELSE 'x' END)||parent.id,
-             r.route,j.assignment->>'adapter',o.input_tokens,o.output_tokens
+             r.route,j.assignment->>'adapter',o.input_tokens,o.output_tokens,'c'||c.series,
+             (SELECT data->>'timeout_seconds' FROM events WHERE type='worker.started' AND coalesce(data->>'task_id',data->>'delivery_id')=(CASE WHEN j.delivery IS NULL THEN 't' ELSE 'x' END)||j.id AND data->>'generation'=r.generation)
              FROM runs r JOIN jobs j ON j.id=r.task JOIN jobs parent ON parent.id=coalesce(j.root,j.id)
+             LEFT JOIN cycles c ON c.root=parent.id
              LEFT JOIN observations o ON o.task=r.task AND o.generation=r.generation
              WHERE r.generation>0 AND (?1 IS NULL OR parent.id=?1) AND (?2 IS NULL OR job_id=?2)
              AND (?3 IS NULL OR r.member=?3) ORDER BY r.task,r.generation")?;
@@ -301,7 +310,8 @@ impl Options {
                 "root":row.get::<_,String>(11)?, "state":state, "traced":traced, "retry":retry,
                 "launch_acknowledged":launched, "elapsed_ms":elapsed, "queue_ms":queue,
                 "route":row.get::<_,String>(12)?, "adapter":row.get::<_,String>(13)?,
-                "input_tokens":row.get::<_,Option<i64>>(14)?, "output_tokens":row.get::<_,Option<i64>>(15)?
+                "input_tokens":row.get::<_,Option<i64>>(14)?, "output_tokens":row.get::<_,Option<i64>>(15)?,
+                "series":row.get::<_,Option<String>>(16)?,"timeout_seconds":row.get::<_,Option<i64>>(17)?
             });
             if self.prompts {
                 a["prompt"] = prompt["parts"].clone();

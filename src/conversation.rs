@@ -377,12 +377,23 @@ fn post(
     }
     let kind = if ask { "question" } else { "message" };
     let sender = caller.map_or("operator", |c| &c.assignment.name);
+    let scoped = if let Some((source, _)) = &note
+        && !recipients.is_empty()
+        && let Some(budget) = crate::cycle::budget(tx, *source)?
+    {
+        crate::cycle::allow(tx, *source)?;
+        Some((*source, budget["id"].clone()))
+    } else {
+        None
+    };
     let available = if let Some(c) = caller {
         if ask {
             crate::collaboration::continuation_space(tx, c, team)? - 1
         } else {
             crate::collaboration::remaining(tx, c.task, team)?
         }
+    } else if let Some((source, _)) = &scoped {
+        crate::collaboration::remaining(tx, *source, team)?
     } else {
         team.max_runs as i64
     };
@@ -409,10 +420,13 @@ fn post(
         ],
     )?;
     let id = tx.last_insert_rowid();
-    let mut root = if let Some(c) = caller {
+    let mut root = if let Some(source) = caller
+        .map(|c| c.task)
+        .or_else(|| scoped.as_ref().map(|s| s.0))
+    {
         Some(tx.query_row(
             "SELECT coalesce(root,id) FROM jobs WHERE id=?1",
-            [c.task],
+            [source],
             |r| r.get::<_, i64>(0),
         )?)
     } else {
@@ -430,6 +444,7 @@ fn post(
         join(tx, thread, target)?;
         let mut step = team.step(target)?;
         step.workspace = workspace.clone();
+        crate::recovery::check_effects(tx, &step, caller.map(|c| c.task), text, None)?;
         tx.execute(
             "INSERT INTO jobs(thread,title,assignment,delivery,subscribed,root,max_runs,max_depth)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -448,6 +463,13 @@ fn post(
         root.get_or_insert(job);
     }
     let mut value = json!({"id":format!("m{id}"),"thread":format!("th{thread}"),"sender":sender,"kind":kind,"recipients":recipients});
+    if let Some((_, series)) = scoped {
+        value["series"] = series;
+    } else if let Some(c) = caller
+        && let Some(b) = crate::cycle::budget(tx, c.task)?
+    {
+        value["series"] = b["id"].clone();
+    }
     if let Some(job) = scope.or_else(|| caller.map(|c| c.task)) {
         value["job"] = json!(job);
     }

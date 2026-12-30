@@ -43,6 +43,10 @@ Check progress against the expected result and the decision's source and rationa
 
 ### Timed-out work
 
+Use `status --watch` to follow the current objective, holds, waits, charges and decisions. For a development build check `--version --verbose`. A task-addressed delivery in a series consumes its allowance; unrelated thread deliveries can start independent work. Check `outside_series` and avoid extra submissions during a bounded trial.
+
+After a project writer fails, `workspace_holds` blocks further project launches there, including deliveries. Stop and inspect all effects. `task inspect t2 --generation 1 --reason "Verified partial output"` releases only that workspace hold. It neither settles the cycle nor retries the job. Inspect the remaining queue before restarting. Use `task reconcile` for lost ownership.
+
 Use `team show MEMBER` to check the configured `timeout_seconds` (1–3600, default 300) and `report --json` for the actual limit on each recorded launch. Increasing a member's limit does not extend an existing assignment.
 
 If a project writer times out, verify termination and inspect the effects before deciding whether work can continue. For an eligible failed child, a stopped operator can use `cycle resolve c1 t2 --generation 1 --inspected-revision REVISION --reason "What I verified"`. This records an inspection, keeps the failed attempt and its charge, and allows already funded work to proceed on restart. It does not approve the output. Escalate unresolved effects to the operator.

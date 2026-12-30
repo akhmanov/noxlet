@@ -10,6 +10,8 @@ Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or 
 
 **Development checkout (schema 20):** the commands below for [worker workspaces](docs/cli.md#worker-workspaces), member timeouts and inspected timeout resolution are newer than v0.2.0. Use a fresh `NOXLET_HOME` or [upgrade a stopped copy of a schema 19 queue](docs/install.md#development-queue-upgrade). Keep the previous binary, configuration and backup together.
 
+For a company trial, run the development CLI in the company root. Select the disposable checkout with `--workspace`, then use `noxlet status --watch` in the company project. `noxlet --version --verbose` identifies the executable and schema. [Observe and recover work](docs/cli.md#observe-the-company).
+
 ## Install with Homebrew
 
 The [Noxlet tap](https://github.com/akhmanov/homebrew-tap) downloads one prebuilt archive (about 3 MB) for your platform. No Rust toolchain is required.

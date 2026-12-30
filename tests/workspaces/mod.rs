@@ -156,6 +156,104 @@ fn addressed_task_notes_keep_the_workspaces_separate() {
 }
 
 #[test]
+fn writer_failure_holds_queued_work_but_not_other_directories() {
+    let p = company();
+    p.json(&["task", "--workspace", "copy2", "WRITE_ARTIFACT"]);
+    p.json(&["task", "--workspace", "copy2", "--to", "kim", "second"]);
+    p.json(&["send", "--task", "t1", "--to", "kim", "pending"]);
+    p.json(&["task", "--workspace", "copy one", "independent"]);
+    p.json(&["start"]);
+    p.until(&["task", "show", "t4"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    let status = p.json(&["status"]);
+    assert_eq!(status["deliveries"]["queued"], 1);
+    assert_eq!(status["tasks"]["queued"], 1);
+    assert_eq!(status["workspace_holds"][0]["job"], "t1");
+    assert_eq!(p.json(&["report"])["attempts"].as_array().unwrap().len(), 2);
+    let mut args = [
+        "task",
+        "inspect",
+        "t1",
+        "--generation",
+        "2",
+        "--reason",
+        "Verified one write",
+    ];
+    failure(p.command(&args).output().unwrap(), "inspection_conflict");
+    args[4] = "1";
+    assert_eq!(p.json(&args)["author"], "operator");
+    failure(p.command(&args).output().unwrap(), "inspection_conflict");
+    p.json(&["start"]);
+    p.until(&["status"], |s| {
+        s["tasks"]["done"] == 2 && s["deliveries"]["done"] == 1
+    });
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "failed");
+}
+
+#[test]
+fn approval_identifies_the_actual_target_and_limits() {
+    let p = company();
+    p.json(&["task", "--workspace", "copy2", "--require-approval", "edit"]);
+    let detail = p.json(&["decision", "show", "d1"]);
+    assert_eq!(
+        detail["workspace"],
+        p.0.path()
+            .join("copy2")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(detail["tools"], "project");
+    assert_eq!(detail["timeout_seconds"], 300);
+    for args in [&["decision"][..], &["decision", "show", "d1"], &["status"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+            .current_dir(p.0.path())
+            .env_clear()
+            .env("NOXLET_HOME", p.0.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("copy2") && text.contains("300 s"), "{text}");
+    }
+}
+
+#[test]
+fn fresh_home_cannot_normalize_into_a_workspace() {
+    let p = company();
+    for args in [
+        &["task", "--workspace", "copy2", "wrong"][..],
+        &[
+            "cycle",
+            "create",
+            "--key",
+            "bad",
+            "--max-runs",
+            "1",
+            "--for-hours",
+            "1",
+            "--to",
+            "sam",
+            "--report-every-minutes",
+            "10",
+            "--workspace",
+            "copy2",
+            "wrong",
+        ],
+    ] {
+        failure(
+            p.command(args)
+                .env("NOXLET_HOME", "missing/../copy2/state")
+                .output()
+                .unwrap(),
+            "invalid_workspace",
+        );
+        assert!(!p.0.path().join("copy2/state").exists());
+    }
+}
+
+#[test]
 fn workspace_cannot_contain_redirected_company_state() {
     let p = company();
     let root = p.0.path();

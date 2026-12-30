@@ -322,6 +322,9 @@ fn upgrading_assignment_contract_requires_explicit_stopped_intact_state() {
     conn.execute_batch("UPDATE jobs SET state='waiting'")
         .unwrap();
     assert_eq!(json(p, p, &upgrade)["schema"], 20);
+    let current = fs::read(&db).unwrap();
+    assert_eq!(json(p, p, &upgrade)["upgraded"], false);
+    assert_eq!(fs::read(&db).unwrap(), current);
     assert_eq!(json(p, p, &["task", "list", "--json"])["tasks"][0], task);
     assert_eq!(
         json(p, p, &["decision", "--json"])["decisions"][0]["id"],

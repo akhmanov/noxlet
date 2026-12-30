@@ -74,7 +74,11 @@ enum Command {
     /// Revoke saved permission for future starts, without stopping active work.
     Untrust,
     /// Show the nearest project's local state.
-    Status,
+    Status {
+        /// Refresh every two seconds; JSON writes one snapshot per line.
+        #[arg(long)]
+        watch: bool,
+    },
     /// List team members or inspect a member's execution settings.
     Team {
         #[command(subcommand)]
@@ -311,6 +315,14 @@ enum TaskAction {
         #[arg(long)]
         synthesis_only: bool,
     },
+    /// Record a stopped workspace inspection without retrying or settling the cycle.
+    Inspect {
+        id: String,
+        #[arg(long)]
+        generation: i64,
+        #[arg(long)]
+        reason: String,
+    },
     /// Resolve a stopped ambiguous attempt by exact generation.
     Reconcile {
         id: String,
@@ -421,7 +433,7 @@ impl Cli {
             Command::Whoami => Request::Identity,
             Command::Team { action: None } => Request::Team,
             Command::Report(options) => Request::Report(options.clone()),
-            Command::Status => Request::Status,
+            Command::Status { watch: false } => Request::Status,
             Command::Wait { id } => Request::Answer { id: id.clone() },
             Command::Task {
                 action:
@@ -610,7 +622,7 @@ impl Cli {
             Command::Stop
             | Command::Untrust
             | Command::Wait { .. }
-            | Command::Status
+            | Command::Status { .. }
             | Command::Pause
             | Command::Worker(_)
             | Command::Report(_)
@@ -620,6 +632,7 @@ impl Cli {
                         TaskAction::List
                         | TaskAction::Show { .. }
                         | TaskAction::Unschedule { .. }
+                        | TaskAction::Inspect { .. }
                         | TaskAction::Reconcile { .. },
                     ),
                 ..
@@ -880,6 +893,14 @@ impl Cli {
                     &store::recover(&project, id, None, false, *synthesis_only)?,
                     &|_| ui.receipt(&format!("Queued {id} for retry")),
                 ),
+                TaskAction::Inspect {
+                    id,
+                    generation,
+                    reason,
+                } => show(
+                    &crate::recovery::inspect(&project, id, *generation, reason)?,
+                    &|r| ui.record(r),
+                ),
                 TaskAction::Reconcile {
                     id,
                     generation,
@@ -1039,10 +1060,20 @@ impl Cli {
                 });
             }
             Command::Init { upgrade: true } => {
-                store::upgrade(&project)?;
+                let upgraded = store::upgrade(&project)?;
                 show(
-                    &json!({"project_id":project.id,"schema":store::VERSION}),
-                    &|_| ui.receipt(&format!("Queue upgraded to schema {}", store::VERSION)),
+                    &json!({"project_id":project.id,"schema":store::VERSION,"upgraded":upgraded}),
+                    &|_| {
+                        ui.receipt(&format!(
+                            "{} · schema {}",
+                            if upgraded {
+                                "Queue upgraded"
+                            } else {
+                                "Already up to date"
+                            },
+                            store::VERSION
+                        ))
+                    },
                 );
             }
             Command::Init { upgrade: false } => {
@@ -1051,17 +1082,33 @@ impl Cli {
                     ui.initialized(&project)
                 });
             }
-            Command::Status => {
+            Command::Status { watch } => loop {
+                use std::io::Write;
                 let state = supervisor::snapshot(&project, !self.json, !self.json && self.verbose)?;
                 if self.json {
-                    println!("{state}");
+                    let mut out = std::io::stdout().lock();
+                    if let Err(e) = writeln!(out, "{state}").and_then(|_| out.flush()) {
+                        if e.kind() == std::io::ErrorKind::BrokenPipe {
+                            break;
+                        }
+                        return Err(e.into());
+                    }
                 } else {
                     let config = Project::discover(true)
                         .and_then(|p| operator::effective(&p))
                         .ok();
-                    ui.status(&project, &state, config.as_ref());
+                    let view = Ui::new(self.verbose);
+                    if *watch {
+                        view.refresh();
+                    }
+                    view.status(&project, &state, config.as_ref());
+                    std::io::stdout().flush()?;
                 }
-            }
+                if !watch {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            },
             Command::Worker(Worker::List) => {
                 let state = supervisor::status(&project)?;
                 if self.json {

@@ -326,6 +326,7 @@ pub fn delegate(
     }
     let mut step = team.step(to)?;
     step.workspace = c.assignment.workspace.clone();
+    crate::recovery::check_effects(tx, &step, Some(c.task), title, body)?;
     tx.execute(
         "INSERT INTO jobs(parent,root,depth,max_depth,title,assignment,parent_generation,thread,body) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![c.task, root, depth + 1, max_depth, title, step,c.generation,c.thread,body],

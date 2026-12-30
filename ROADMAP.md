@@ -1,8 +1,8 @@
-# Roadmap to the first public version
+# Roadmap to repeatable company operation
 
 **Goal for v0.1:** Give a local AI team an assignment, close the terminal and return later to a verifiable result or a specific question. The operator should be able to tell who did what, which decisions were made, what failed and how much work was measured. The same CLI should serve a solo specialist and a team, in software projects and outside them.
 
-**Where we are:** L05, L06 and L10 are [integrated in the development CLI](openspec/changes/show-failed-delivery-sources/evidence.md#integration-checkpoint). [L11](openspec/changes/bound-autonomous-cycles/evidence.md#l11--first-continuous-company-trial) produced two reviewed local candidates from one objective with a planned supervisor restart and assisted failure recovery. See the [CLI contract](docs/cli.md) and [change index](openspec/README.md).
+**Where we are:** v0.2.0 is published. [L13](openspec/changes/continue-inspected-work/evidence.md) produced one accepted outcome and one rejected candidate. The development build targets v0.3.0. Check [current evidence](openspec/changes/contain-worker-effects/evidence.md) before assuming live acceptance.
 
 ## Completed checkpoint: five assignments
 
@@ -34,7 +34,7 @@ Address data loss, unauthorized effects or duplicate execution immediately. For 
 
 The [first collaboration trials](openspec/changes/enable-member-collaboration/evidence.md) verified individual handoffs and a file edit. The [five-member trial](openspec/changes/dogfood-autonomous-team-development/evidence.md) delivered a change from one assignment. To repeat the evaluation:
 
-1. Copy the checked controller binary outside the candidate's build directory. Use a disposable source copy with the repository team, skills, tests and active change. Set a fresh `NOXLET_HOME` and point `NOXLET_TRUSTED_PROJECT` at the canonical candidate root.
+1. Copy the checked controller binary outside the candidate's build directory. Use a disposable source copy with the repository team, skills, tests and active change. Keep the usual company root and its designated clean queue for all operator commands. Point `NOXLET_TRUSTED_PROJECT` at the company and use `--workspace` on root submissions. Use a fresh home for offline fixtures. Never start a queue containing unrelated eligible work.
 2. Select local routes for the repository team, including `ux` for exploratory first-use audits and `onboarding` for clean-start reproduction. Use `config validate` and `team --json` to check the default, permissions and limits. Verify the setup with fixture workers before authorizing real calls.
 3. For an authorized implementation trial, provision the isolated worker home, select the [worker route](docs/cli.md#worker-route) and use `NOXLET_PROFILE=trusted`. Same-user tools are not a sandbox. Keep only the candidate available for edits. The four leads now require trusted project tools for coordination; specialists share the candidate one at a time. For a company-led cycle use the [company operator runbook](skills/company-operator/SKILL.md) instead of the historical single-assignment steps below.
 4. Submit one `task` with the outcome, allowed files and acceptance criteria. Use the frozen binary for `start`, `report --json`, `decision list --json` and `stop`. Count child runs and coordinator resumptions, including failures. Check that the supervisor stopped before removing temporary state.

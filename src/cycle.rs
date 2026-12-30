@@ -270,6 +270,12 @@ impl Action {
                     request.as_array_mut().unwrap().push(json!(path));
                 }
                 let fp = decisions::revision(&request.to_string());
+                // Validate before the first write can create state inside the candidate.
+                if let Some(path) = workspace
+                    && !store::exists(p)?
+                {
+                    crate::assignment::Workspace::select(p, path)?;
+                }
                 store::write(p, |tx| {
                     if let Some((id, old)) = tx
                         .query_row(
@@ -481,7 +487,34 @@ pub fn status(db: &Connection, live: bool) -> Result<Vec<Value>, Error> {
     let mut items = Vec::new();
     for id in q.query_map([], |r| r.get(0))? {
         let v = snapshot(db, id?, live)?;
-        items.push(json!({"id":v["id"],"state":v["state"],"root":v["current_root"],"expires_at":v["expires_at"],"reason":v["reason"],"operator_required":v["operator_required"]}));
+        let mut item = json!({"root":v["current_root"]});
+        for field in [
+            "id",
+            "state",
+            "ordinal",
+            "coordinator",
+            "workspace",
+            "max_runs",
+            "charged",
+            "acknowledged",
+            "reserved",
+            "remaining",
+            "expires_at",
+            "next_report_at",
+            "report_overdue",
+            "reason",
+            "operator_required",
+        ] {
+            item[field] = v[field].clone();
+        }
+        // Never expand a brief or an arbitrary model result into the overview.
+        item["objective"] = json!(v["objective"].as_str().unwrap_or_default().lines().next());
+        item["current"] = json!(db.query_row(
+            "SELECT title FROM jobs WHERE 't'||id=?1",
+            [item["root"].as_str().unwrap()],
+            |r| r.get::<_, String>(0)
+        )?);
+        items.push(item);
     }
     Ok(items)
 }

@@ -11,6 +11,92 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
+// Only acknowledged project work can leave local writes here. Lost ownership
+// has a stronger, project-wide barrier until exact reconciliation.
+pub const WRITERS: &str = "SELECT w.id,w.member,w.generation,w.instruction,w.delivery,w.thread,w.error,
+    coalesce(w.root,w.id) AS root, w.assignment->>'$.workspace.path' AS path,
+    CASE WHEN w.delivery IS NULL THEN 't' ELSE 'x' END||w.id AS job
+    FROM jobs w JOIN runs r ON r.task=w.id AND r.generation=w.generation
+    WHERE w.state IN ('failed','interrupted') AND r.pid IS NOT NULL AND r.state=w.state
+    AND w.error IS NOT NULL AND w.assignment->>'tools'='project' AND w.assignment->>'recovery' IS NULL";
+pub const UNINSPECTED: &str = "NOT EXISTS(SELECT 1 FROM events e WHERE e.type IN ('cycle.resolved','workspace.inspected')
+    AND coalesce(e.data->>'task_id',e.data->>'delivery_id')=f.job AND e.data->>'generation'=f.generation)";
+
+// Used by both claim and the operator's queue inventory. No charge for a hold.
+pub fn held_sql() -> String {
+    format!(
+        "(j.assignment->>'tools'='project' AND EXISTS(SELECT 1 FROM ({WRITERS}) f
+        WHERE f.path IS (j.assignment->>'$.workspace.path') AND {UNINSPECTED}))"
+    )
+}
+
+pub fn holds(db: &Connection) -> Result<Vec<Value>, Error> {
+    let mut q = db.prepare(&format!(
+        "SELECT job,generation,path,error FROM ({WRITERS}) f WHERE {UNINSPECTED} ORDER BY id"
+    ))?;
+    Ok(q.query_map([],|r|Ok(json!({"job":r.get::<_,String>(0)?,"generation":r.get::<_,i64>(1)?,"workspace":r.get::<_,Option<String>>(2)?,"error":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn inspect(
+    p: &crate::project::Project,
+    id: &str,
+    generation: i64,
+    reason: &str,
+) -> Result<Value, Error> {
+    member::check_text("reason", reason, 2048, false)?;
+    let conflict = || {
+        Error::new(
+            "inspection_conflict",
+            "Check the held job and generation and reconcile uncertain processes first",
+        )
+    };
+    if !crate::store::exists(p)? {
+        return Err(conflict());
+    }
+    let _lock = crate::store::stopped(p)?;
+    crate::store::write(p, |tx| {
+        let (job,thread):(i64,i64)=tx.query_row(&format!("SELECT id,thread FROM ({WRITERS}) f WHERE job=?1 AND generation=?2 AND {UNINSPECTED}
+            AND NOT EXISTS(SELECT 1 FROM jobs WHERE state IN ('running','needs_reconciliation'))"),params![id,generation],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(conflict)?;
+        let record = decisions::insert(
+            tx,
+            &decisions::Record {
+                title: format!("Inspected workspace effects of {id} #{generation}"),
+                reason: reason.into(),
+                alternatives: vec![],
+            },
+            "operator",
+            Some(job),
+            Some(thread),
+            None,
+            Some(generation),
+        )?;
+        append(
+            tx,
+            "workspace.inspected",
+            json!({"job":job,"generation":generation,"record":record["id"]}),
+        )?;
+        Ok(record)
+    })
+}
+
+// Explicit inspection permits new work, not an identical autonomous replay
+// under a new key. Check both new requests and pre-existing queued siblings.
+pub fn check_effects(
+    db: &Connection,
+    step: &Step,
+    origin: Option<i64>,
+    title: &str,
+    body: Option<&str>,
+) -> Result<(), Error> {
+    if step.agent.tools == Tools::None {
+        return Ok(());
+    }
+    let path = step.workspace.as_ref().and_then(|w| w.path.to_str());
+    if db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM ({WRITERS}) f WHERE f.path IS ?1 AND ({UNINSPECTED}
+      OR (f.root=(SELECT coalesce(root,id) FROM jobs WHERE id=?2) AND f.member=?3 AND f.instruction=?4||coalesce(char(10)||?5,''))))"),params![path,origin,step.name,title,body],|r|r.get::<_,bool>(0))? {return Err(conflict());}
+    Ok(())
+}
+
 // Match the current failed generation, not a prior attempt or a proposed substitute.
 pub const RESOLVED_FAILURES: &str = "SELECT j.id,coalesce(j.root,j.id) AS root,
     e.data->>'replacement' AS replacement,e.data->>'record' AS resolution
@@ -34,7 +120,9 @@ pub fn class(error: &str) -> &'static str {
         "unconfirmed_exit" | "lost_owner" | "stopped" | "uncertain_effects" => "uncertain",
         "provider_exhausted" => "cooldown",
         "policy_denied" | "tool_denied" | "recipient_denied" | "run_limit" | "attempt_limit"
-        | "cycle_closed" | "session_conflict" | "workspace_changed" => "policy",
+        | "cycle_closed" | "session_conflict" | "workspace_changed" | "recovery_conflict" => {
+            "policy"
+        }
         _ => "execution",
     }
 }

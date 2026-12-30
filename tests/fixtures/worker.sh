@@ -96,6 +96,10 @@ case "$7" in
     esac ;;
 esac
 case "$7" in
+  *'"instruction":"LATE_WRITE"'*)
+    (sleep 2; echo late >> draft) </dev/null >/dev/null 2>&1 &
+    echo "$!" > child-ready; exec sleep 10 ;;
+  *'"instruction":"SLOW_ACK"'*) sleep 1.4; echo late >> draft ;;
   *'"instruction":"INSPECT_CONTINUE"'*)
     case "$7" in
       *'"children"'*) request cycle next --key follow --summary 'Inspect before continuing' follow ;;

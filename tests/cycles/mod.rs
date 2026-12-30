@@ -18,6 +18,7 @@ fn failed_child_requires_operator_disposition_even_after_replacement() {
         );
     }
     fs::write(p.0.path().join("release"), "").unwrap();
+    p.inspect_and_resume("t2");
     p.until(&["status"], |s| {
         s["tasks"]["done"] == 2 && s["tasks"]["failed"] == 1
     });
@@ -74,6 +75,50 @@ fn create<'a>(limit: &'a str, title: &'a str) -> [&'a str; 13] {
         "24",
         title,
     ]
+}
+
+#[test]
+fn addressed_notes_share_the_grant_but_independent_requests_do_not() {
+    let p = Project::new();
+    p.json(&create("2", "objective"));
+    let post = [
+        "send", "--key", "scope", "--task", "t1", "--to", "kim", "note",
+    ];
+    let receipt = p.json(&post);
+    assert_eq!(receipt["series"], "c1");
+    assert_eq!(p.json(&["cycle", "show", "c1"])["remaining"], 0);
+    failure(
+        p.command(&["ask", "--task", "t1", "--to", "kim", "extra"])
+            .output()
+            .unwrap(),
+        "run_limit",
+    );
+    p.json(&["send", "--thread", "th1", "--to", "kim", "independent"]);
+    p.json(&["start"]);
+    p.until(&["status"], |s| s["deliveries"]["done"] == 2);
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["cycle", "show", "c1"])["charged"], 2);
+    assert_eq!(p.json(&post), receipt);
+    let report = p.json(&["report"]);
+    assert_eq!(report["attempts"][1]["series"], "c1");
+    assert_eq!(report["outside_series"], 1);
+    let c = p.json(&create_other("cancelled"));
+    p.json(&["cycle", "cancel", c["id"].as_str().unwrap()]);
+    let t = c["root"].as_str().unwrap();
+    failure(
+        p.command(&["send", "--task", t, "--to", "sam", "late"])
+            .output()
+            .unwrap(),
+        "cycle_closed",
+    );
+    p.json(&["send", "--task", t, "context only"]);
+    assert_eq!(p.json(&["status"])["ready"], 0);
+}
+
+fn create_other(title: &str) -> [&str; 13] {
+    let mut args = create("2", title);
+    args[3] = "other";
+    args
 }
 
 #[test]

@@ -20,6 +20,7 @@ assert sys.argv[6] == 'test/fixture'
 prompt = sys.argv[7]
 member = prompt.split('.')[0].split()[1]
 data = json.loads(prompt.rsplit(' Input: ', 1)[1])
+assert Path(data['workspace']) == Path.cwd() and Path.cwd().name == 'candidate'
 intent = data['instruction']
 prior = [t['result'] for t in data.get('prerequisites', [])]
 candidate = Path('candidate.txt')

@@ -199,6 +199,9 @@ fn project_writer_and_explicit_implementation_failure_are_not_replayed() {
     ] {
         let p = setup(target, "6", title);
         p.json(&["start"]);
+        if title == "RECOVERY_WRITE" {
+            p.inspect_and_resume("t2");
+        }
         p.until(&["task", "show", "t1"], |t| t["state"] == "done");
         p.json(&["stop"]);
         let s = p.json(&["cycle", "show", "c1"]);
@@ -538,16 +541,20 @@ fn operator_can_settle_an_inspected_timeout_without_replaying_the_writer() {
     ];
     failure(p.command(&args).output().unwrap(), "supervisor_active");
     fs::write(p.0.path().join("release"), "").unwrap();
-    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
     p.json(&["stop"]);
+    assert_eq!(p.json(&["task", "show", "t1"])["state"], "queued");
+    failure(
+        p.command(&["task", "retry", "t2"]).output().unwrap(),
+        "inspection_required",
+    );
     let before = p.json(&["log"]);
     let mut stale = args;
     stale[5] = "2";
     failure(p.command(&stale).output().unwrap(), "cycle_conflict");
     assert_eq!(p.json(&["log"]), before);
     let s = p.json(&args);
-    assert_eq!(s["state"], "finished");
-    assert_eq!(s["charged"], 3);
+    assert_eq!(s["state"], "active");
+    assert_eq!(s["charged"], 2);
     assert_eq!(s["resolved"][0]["inspected_revision"], "freeze-42");
     assert!(s["resolved"][0]["replacement"].is_null());
     let source = p.json(&["task", "show", "t2"]);
@@ -575,7 +582,14 @@ fn operator_can_settle_an_inspected_timeout_without_replaying_the_writer() {
         p.command(&["task", "retry", "t2"]).output().unwrap(),
         "cycle_closed",
     );
+    fs::remove_file(p.0.path().join("release")).unwrap();
     p.json(&["start"]);
+    failure(
+        member(&p, &["task", "--key", "another", "--to", "check", "HANG"]),
+        "recovery_conflict",
+    );
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["cycle", "show", "c1"], |s| s["state"] == "finished");
     p.json(&["stop"]);
     assert_eq!(p.json(&["report"])["attempts"].as_array().unwrap().len(), 3);
 }
@@ -592,7 +606,7 @@ fn inspection_refuses_non_writers_and_non_timeout_failures() {
     ] {
         let p = setup(config, "5", brief);
         p.json(&["start"]);
-        p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+        p.until(&["status"], |s| s["tasks"]["failed"] == 1);
         p.json(&["stop"]);
         let t = p.json(&["task", "show", "t2"]);
         assert_eq!(
@@ -637,10 +651,10 @@ fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
         "INSPECT_CONTINUE",
     );
     p.json(&["start"]);
-    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.until(&["status"], |s| s["workspace_holds"][0]["job"] == "t2");
     p.json(&["stop"]);
     let before = p.json(&["cycle", "show", "c1"]);
-    assert_eq!(before["charged"], 3);
+    assert_eq!(before["charged"], 2);
     assert_eq!(before["reserved"], 1);
     let args = [
         "cycle",
@@ -667,11 +681,11 @@ fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
     p.db().execute_batch("DROP TRIGGER reject_resolution; UPDATE jobs SET state='needs_reconciliation' WHERE id=1").unwrap();
     failure(p.command(&args).output().unwrap(), "cycle_conflict");
     p.db()
-        .execute_batch("UPDATE jobs SET state='done' WHERE id=1")
+        .execute_batch("UPDATE jobs SET state='queued' WHERE id=1")
         .unwrap();
     let accepted = p.json(&args);
     assert_eq!(accepted["reserved"], 1);
-    assert_eq!(accepted["charged"], 3);
+    assert_eq!(accepted["charged"], 2);
     failure(
         p.command(&["task", "retry", "t2"]).output().unwrap(),
         "cycle_closed",
@@ -682,6 +696,122 @@ fn inspected_child_releases_only_the_funded_successor_and_never_reruns() {
     assert_eq!(done["charged"], 4);
     assert_eq!(fs::read_to_string(artifact).unwrap(), "draft\n");
     assert_eq!(p.json(&["task", "show", "t2"])["generation"], 1);
+}
+
+#[test]
+fn duplicate_already_waiting_does_not_run_after_inspection() {
+    let p = setup("tools: project, timeout_seconds: 1", "6", "CAPTURE_HANG");
+    p.json(&["start"]);
+    for key in ["a", "b"] {
+        assert!(
+            member(
+                &p,
+                &["task", "--key", key, "--to", "check", "DRAFT_TIMEOUT"]
+            )
+            .status
+            .success()
+        );
+    }
+    fs::write(p.0.path().join("release"), "").unwrap();
+    p.until(&["status"], |s| s["workspace_holds"][0]["job"] == "t2");
+    p.json(&["stop"]);
+    assert_eq!(p.json(&["task", "show", "t3"])["generation"], 0);
+    p.json(&[
+        "cycle",
+        "resolve",
+        "c1",
+        "t2",
+        "--generation",
+        "1",
+        "--inspected-revision",
+        "draft-1",
+        "--reason",
+        "One write verified",
+    ]);
+    p.json(&["start"]);
+    let t = p.until(&["task", "show", "t3"], |t| t["state"] == "failed");
+    assert_eq!(t["error"], "recovery_conflict");
+    assert_eq!(t["generation"], 0);
+    assert_eq!(
+        fs::read_to_string(p.0.path().join("draft")).unwrap(),
+        "draft\n"
+    );
+}
+
+#[test]
+fn inspected_writer_cannot_be_replayed_by_message_or_new_key() {
+    let p = team("tools: project, timeout_seconds: 1");
+    let file = p.0.path().join("noxlet.yaml");
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace("recover: [check]", "communicate: [check]")
+            .replace("concurrency: 1", "concurrency: 2"),
+    )
+    .unwrap();
+    p.json(&["task", "CAPTURE_HANG"]);
+    p.json(&["start"]);
+    let args = ["task", "--key", "one", "--to", "check", "DRAFT_TIMEOUT"];
+    let first = member(&p, &args);
+    assert!(first.status.success());
+    p.until(&["task", "show", "t2"], |t| t["state"] == "failed");
+    for op in ["send", "ask", "task"] {
+        failure(
+            member(&p, &[op, "--key", "two", "--to", "check", "DRAFT_TIMEOUT"]),
+            "recovery_conflict",
+        );
+    }
+    assert_eq!(first.stdout, member(&p, &args).stdout);
+    fs::write(p.0.path().join("release-parent"), "").unwrap();
+    p.until(&["task", "show", "t1"], |t| t["state"] == "done");
+    p.json(&["stop"]);
+    p.json(&[
+        "task",
+        "inspect",
+        "t2",
+        "--generation",
+        "1",
+        "--reason",
+        "Checked draft",
+    ]);
+    assert_eq!(
+        fs::read_to_string(p.0.path().join("draft")).unwrap(),
+        "draft\n"
+    );
+    assert_eq!(
+        p.json(&["thread", "show", "th1"])["messages"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn deadline_covers_acknowledgement_and_redirected_descendants() {
+    for action in ["LATE_WRITE", "SLOW_ACK"] {
+        let p = team("tools: project, timeout_seconds: 1");
+        p.json(&["task", "--to", "check", action]);
+        if action == "SLOW_ACK" {
+            p.db().execute_batch("CREATE TRIGGER slow_ack BEFORE INSERT ON events WHEN NEW.type='worker.started' BEGIN SELECT (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<6000000) SELECT sum(i) FROM n); END").unwrap();
+        }
+        p.json(&["start"]);
+        let t = p.until(&["task", "show", "t1"], |t| {
+            !matches!(t["state"].as_str(), Some("running" | "queued"))
+        });
+        p.json(&["stop"]);
+        if action == "LATE_WRITE" {
+            let pid = fs::read_to_string(p.0.path().join("child-ready")).unwrap();
+            assert!(
+                !Command::new("/bin/kill")
+                    .args(["-0", pid.trim()])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        assert_eq!(t["error"], "timeout", "{t}");
+        assert!(!p.0.path().join("draft").exists());
+    }
 }
 
 #[test]

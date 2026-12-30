@@ -1,6 +1,6 @@
 [package]
 name = "noxlet"
-version = "0.2.0"
+version = "0.3.0-dev"
 edition = "2024"
 description = "Headless orchestration for autonomous AI agents"
 license = "MIT"
@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-nix = { version = "0.31", features = ["process"] }
+nix = { version = "0.31", features = ["process", "signal"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 rustix = { version = "1", features = ["termios"] }
 serde = { version = "1", features = ["derive"] }

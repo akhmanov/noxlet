@@ -105,6 +105,16 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
         result[key] = counts;
     }
     result["resolved_failures"] = json!(crate::recovery::resolved_count(&tx, None)?);
+    result["workspace_holds"] = json!(crate::recovery::holds(&tx)?);
+    result["ready"]=json!(tx.query_row(&format!("SELECT count(*) FROM eligible_jobs j WHERE j.state='queued' AND NOT ({})
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='needs_reconciliation' OR (state='running' AND NOT ?1))
+        AND NOT EXISTS(SELECT 1 FROM cycles c JOIN series s ON c.series=s.id WHERE c.root=coalesce(j.root,j.id)
+          AND (s.state<>'active' OR unixepoch() NOT BETWEEN s.observed AND s.expires-1))",crate::recovery::held_sql()),[live],|r|r.get::<_,i64>(0))?);
+    result["frozen"]=json!(tx.query_row(&format!("SELECT count(*) FROM jobs WHERE state IN ('queued','waiting','blocked') AND id IN ({})",crate::cycle::CLOSED_TASKS),[],|r|r.get::<_,i64>(0))?);
+    result["outside_series"]=json!(tx.query_row("SELECT count(*) FROM runs r JOIN jobs j ON j.id=r.task WHERE r.generation>0 AND NOT EXISTS(SELECT 1 FROM cycles WHERE root=coalesce(j.root,j.id))",[],|r|r.get::<_,i64>(0))?);
+    result["latest_decision"]=tx.query_row("SELECT id,author,title FROM records ORDER BY id DESC LIMIT 1",[],|r|Ok(json!({"id":format!("r{}",r.get::<_,i64>(0)?),"author":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?}))).optional()?.unwrap_or(Value::Null);
+    let mut waiting=tx.prepare(&format!("SELECT 't'||j.id,j.member,j.state, (SELECT json_group_array((CASE WHEN target.delivery IS NULL THEN 't' ELSE 'x' END)||target.id ORDER BY target.id) FROM waits w JOIN jobs target ON w.target=target.id WHERE w.task=j.id) FROM jobs j WHERE j.state IN ('waiting','blocked') AND j.id NOT IN ({}) ORDER BY j.id",crate::cycle::CLOSED_TASKS))?;
+    result["waiting"]=json!(waiting.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"member":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"after":serde_json::from_str::<Value>(&r.get::<_,String>(3)?).map_err(|_|rusqlite::Error::InvalidQuery)?})))?.collect::<rusqlite::Result<Vec<_>>>()?);
     let cycles = crate::cycle::status(&tx, live)?;
     if !cycles.is_empty() {
         result["cycles"] = json!(cycles);
@@ -135,7 +145,9 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
     if live {
         let mut stmt = tx.prepare(
             "SELECT r.task,r.generation,r.pid,r.member,t.title,r.route,r.state,t.delivery,t.assignment->>'adapter',
-                CASE WHEN t.assignment->>'tools'='project' THEN t.assignment->>'$.workspace.path' END
+                CASE WHEN t.assignment->>'tools'='project' THEN t.assignment->>'$.workspace.path' END,
+                (SELECT 'c'||series FROM cycles WHERE root=coalesce(t.root,t.id)),
+                (SELECT data->>'timeout_seconds' FROM events WHERE type='worker.started' AND coalesce(data->>'task_id',data->>'delivery_id')=(CASE WHEN t.delivery IS NULL THEN 't' ELSE 'x' END)||t.id AND data->>'generation'=r.generation)
                         FROM runs r JOIN jobs t ON t.id=r.task WHERE r.state='running' ORDER BY r.task",
         )?;
         workers = stmt
@@ -144,6 +156,7 @@ pub fn snapshot(project: &Project, details: bool, verbose: bool) -> Result<Value
                     "task_id": format!("{}{}",if r.get::<_,Option<i64>>(7)?.is_some(){"x"}else{"t"},r.get::<_,i64>(0)?),"adapter":r.get::<_,String>(8)?,
                     "generation": r.get::<_,i64>(1)?,
                     "pid": r.get::<_,i64>(2)?,"workspace":r.get::<_,Option<String>>(9)?,
+                    "series":r.get::<_,Option<String>>(10)?,"timeout_seconds":r.get::<_,Option<i64>>(11)?,
                     "member": r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"model":r.get::<_,String>(5)?,"phase":r.get::<_,String>(6)?
                 }))
             })?
@@ -514,6 +527,19 @@ fn execute(
     if crate::cycle::allow(&db, claim.task).is_err() {
         return finish(&mut db, Outcome::Failed("cycle_closed"));
     }
+    if !restricted
+        && db.query_row(
+            &format!(
+                "SELECT {} FROM jobs j WHERE j.id=?1",
+                crate::recovery::held_sql()
+            ),
+            [claim.task],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return finish(&mut db, Outcome::Failed("recovery_conflict"));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(claim.timeout_seconds);
     let (child, prompt_bytes, prompt_trace) = match route.spawn(
         project,
         &claim,
@@ -528,40 +554,50 @@ fn execute(
         }
         Err(_) => return finish(&mut db, Outcome::Failed("launch_failed")),
     };
-    jobs::launched(
-        &mut db,
-        &claim,
-        child.id().unwrap(),
-        prompt_bytes,
-        resume.is_some(),
-        prompt_trace,
-    )?;
+    let pid = child.id().unwrap();
     let (stop, cancel) = oneshot::channel();
     let handle = runtime.spawn(worker::observe(
         child,
         cancel,
-        Duration::from_secs(claim.timeout_seconds),
+        deadline,
         route.claude,
         restricted,
-        trace,
+        trace.then_some(claim.timeout_seconds * 1000),
     ));
-    let mut drain = None;
-    while !handle.is_finished() {
-        if let Some(channel) = &mut channel
-            && !closing.load(Ordering::Acquire)
-        {
-            channel.serve(&mut db, &project.team, &claim, || {
-                handle.is_finished() || closing.load(Ordering::Acquire)
-            })?;
-        }
-        if stopping(&db, closing)?
-            && drain.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1)
-        {
-            let _ = stop.send(());
-            break;
-        }
-        thread::sleep(TICK);
+    if let Err(e) = jobs::launched(
+        &mut db,
+        &claim,
+        pid,
+        prompt_bytes,
+        resume.is_some(),
+        prompt_trace,
+    ) {
+        let _ = stop.send(());
+        let _ = runtime.block_on(handle);
+        return Err(e);
     }
+    let mut drain = None;
+    let serving = (|| -> Result<(), Error> {
+        while !handle.is_finished() {
+            if let Some(channel) = &mut channel
+                && !closing.load(Ordering::Acquire)
+            {
+                channel.serve(&mut db, &project.team, &claim, || {
+                    handle.is_finished()
+                        || closing.load(Ordering::Acquire)
+                        || tokio::time::Instant::now() >= deadline
+                })?;
+            }
+            if stopping(&db, closing)?
+                && drain.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1)
+            {
+                break;
+            }
+            thread::sleep(TICK);
+        }
+        Ok(())
+    })();
+    let _ = stop.send(());
     let commands = trace.then(|| {
         let counts = channel.and_then(|c| c.commands).unwrap_or_default().counts;
         json!(counts).to_string()
@@ -570,6 +606,7 @@ fn execute(
         runtime
             .block_on(handle)
             .unwrap_or((Outcome::Ambiguous, None, worker::Usage::default()));
+    serving?;
     if let (Some(key), Some(id)) = (&scope, &session)
         && (resume.as_ref().is_some_and(|s| s != id)
             || db.query_row(

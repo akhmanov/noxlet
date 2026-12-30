@@ -17,8 +17,10 @@ SPECIALISTS = {'developer-2', 'architect', 'researcher', 'ux', 'onboarding', 're
 
 
 def rehearse(tmp):
-    project = tmp / 'candidate'
+    project = tmp / 'company'
     project.mkdir()
+    candidate = tmp / 'candidate'
+    candidate.mkdir()
     shutil.copyfile(ROOT / 'noxlet.yaml', project / 'noxlet.yaml')
     for folder in ('.noxlet/team', '.noxlet/roles', '.noxlet/skills', '.agents/skills',
                    '.opencode/skills', 'skills/company-operator'):
@@ -46,6 +48,8 @@ def rehearse(tmp):
             args.extend(['--skill', skill])
         if after:
             args.extend(['--after', ','.join(after)])
+        if member != 'researcher':
+            args.extend(['--workspace', str(candidate)])
         receipt = cli('task', *args, title)
         assert receipt['member'] == (member or 'ceo'), receipt
         return receipt['id']
@@ -100,6 +104,9 @@ def rehearse(tmp):
         assert decision['author'] == 'ceo' and decision['alternatives'] == ['Fallback']
         denied = task('cpo', 'exceed authority', skill='advice-process')
         assert await_task(denied, 'failed')['evidence'] == 'recipient_denied'
+        cli('stop')
+        cli('task', 'inspect', denied, '--generation', '1', '--reason', 'Denied fixture handoff; checked no child or file change')
+        cli('start')
         plan = task('cto', 'implement', after=[choice])
         await_task(plan)
         assert any(t['parent'] == plan and t['member'] == 'developer-1'
@@ -121,18 +128,20 @@ def rehearse(tmp):
                 assert verdict['evidence'] == 'v2 ready'
         brief = task(None, 'brief', skill='executive-brief', after=[check])
         assert await_task(brief)['evidence'] == 'v2 checked; not released'
-        assert (project / 'candidate.txt').read_text() == 'v2: labels'
+        assert (candidate / 'candidate.txt').read_text() == 'v2: labels'
+        assert not (project / 'candidate.txt').exists()
         interrupted = task('developer-1', 'interrupted edit')
         deadline = time.monotonic() + 10
-        while not (project / 'partial').exists():
+        while not (candidate / 'partial').exists():
             assert time.monotonic() < deadline, cli('report')['attention']
             time.sleep(.05)
         cli('stop')
         await_task(interrupted, 'interrupted')
         assert not cli('status')['workers']
-        assert (project / 'partial').read_text() == 'unverified'
+        assert (candidate / 'partial').read_text() == 'unverified'
         # Simulate a manual rescue only after confirmed shutdown; never retry the edit.
-        (project / 'partial').write_text('operator correction')
+        (candidate / 'partial').write_text('operator correction')
+        cli('task', 'inspect', interrupted, '--generation', '1', '--reason', 'Stopped fixture edit and inspected manual correction')
         cli('start')
         rescue = task('tester', 'inspect rescue')
         assert await_task(rescue)['evidence'] == 'assisted'

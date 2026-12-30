@@ -63,6 +63,22 @@ impl From<rusqlite::Error> for Error {
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().collect::<Vec<_>>();
+    if args.len() == 3
+        && args[1..].iter().any(|a| a == "--verbose")
+        && args[1..].iter().any(|a| a == "--version")
+    {
+        use sha2::{Digest, Sha256};
+        let Ok(bytes) = std::env::current_exe().and_then(std::fs::read) else {
+            return ExitCode::FAILURE;
+        };
+        println!(
+            "noxlet {}\nSchema: {}\nBinary SHA-256: {:x}",
+            env!("CARGO_PKG_VERSION"),
+            store::VERSION,
+            Sha256::digest(bytes)
+        );
+        return ExitCode::SUCCESS;
+    }
     let index = 1 + args
         .iter()
         .skip(1)

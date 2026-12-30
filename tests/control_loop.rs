@@ -31,6 +31,73 @@ fn first_supervisor_and_intake_share_one_queue_and_shutdown_survives_bad_marker(
 }
 
 #[test]
+fn status_watch_observes_first_write_without_advancing_the_queue() {
+    let p = Project(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
+    fs::write(
+        p.0.path().join("noxlet.yaml"),
+        "team: {lead: {instructions: Lead., tools: project}}",
+    )
+    .unwrap();
+    let stream = p.stream(&["status", "--watch"]);
+    assert_eq!(stream.next()["ready"], 0);
+    assert!(!p.0.path().join("state").exists());
+    p.json(&[
+        "cycle",
+        "create",
+        "--key",
+        "trial",
+        "--to",
+        "lead",
+        "--max-runs",
+        "4",
+        "--for-hours",
+        "1",
+        "--report-every-minutes",
+        "10",
+        "Verify stopped operation",
+    ]);
+    p.json(&[
+        "decision",
+        "add",
+        "Check receipts",
+        "--task",
+        "t1",
+        "--reason",
+        "Avoid duplicate work",
+    ]);
+    let before = p.json(&["log"]);
+    let mut s = stream.next();
+    if s["latest_decision"].is_null() {
+        s = stream.next();
+    }
+    assert_eq!(s["latest_decision"]["id"], "r1");
+    assert_eq!(s["cycles"][0]["objective"], "Verify stopped operation");
+    assert_eq!(s["cycles"][0]["remaining"], 3);
+    assert_eq!(s["ready"], 1);
+    assert_eq!(p.json(&["log"]), before);
+    let out = Command::new(env!("CARGO_BIN_EXE_noxlet"))
+        .current_dir(p.0.path())
+        .env_clear()
+        .env("NOXLET_HOME", p.0.path().join("state"))
+        .arg("status")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    for label in [
+        "Verify stopped operation",
+        "Check receipts",
+        "3 remaining",
+        "Next report",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    p.json(&["cycle", "cancel", "c1"]);
+    let after = stream.next();
+    assert_eq!(after["ready"], 0);
+    assert_eq!(after["frozen"], 1);
+}
+
+#[test]
 fn follow_before_first_write_sees_the_first_event_without_bootstrapping() {
     let p = Project(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap());
     fs::write(
@@ -258,17 +325,21 @@ fn verbose_status_shows_only_current_failed_delivery_sources() {
     }
     p.json(&["send", "--thread", "th1", "Operator note"]);
     p.json(&["start"]);
-    for (thread, body) in [
+    for (index, (thread, body)) in [
         ("th3", "WRITE_ARTIFACT"),
         ("th2", "BAD_EXIT"),
         ("th1", "BAD_EXIT"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         failure(
             p.command(&["ask", "--thread", thread, "--to", "sam", body])
                 .output()
                 .unwrap(),
             "delivery_failed",
         );
+        p.inspect_and_resume(&format!("x{}", index + 1));
     }
     p.json(&["stop"]);
     p.json(&["task", "retry", "x1"]);
@@ -498,6 +569,33 @@ team:
             .unwrap()
             .path();
         rusqlite::Connection::open(dir.join("state.db")).unwrap()
+    }
+
+    fn inspect(&self, id: &str) {
+        self.json(&[
+            "task",
+            "inspect",
+            id,
+            "--generation",
+            "1",
+            "--reason",
+            "Verified fixture effects and termination",
+        ]);
+    }
+
+    fn inspect_and_resume(&self, id: &str) {
+        self.until(&["status"], |s| s["workspace_holds"][0]["job"] == id);
+        self.json(&["stop"]);
+        self.inspect(id);
+        self.json(&["start"]);
+    }
+
+    fn read_only_checks(&self) {
+        fs::write(
+            self.0.path().join("noxlet.yaml"),
+            "team: {sam: {instructions: Check., tools: project, recovery: review, session: fresh}}",
+        )
+        .unwrap();
     }
 
     fn until(&self, args: &[&str], ready: impl Fn(&Value) -> bool) -> Value {
@@ -947,6 +1045,7 @@ fn lost_supervisor_quarantines_attempt_until_exact_confirmation() {
 #[test]
 fn false_success_and_throttle_are_not_completions() {
     let p = Project::new();
+    p.read_only_checks();
     for title in ["BAD_EXIT", "MISSING", "BROKEN", "THROTTLE", "SECOND"] {
         p.json(&["task", "--to", "sam", title]);
     }
@@ -1074,6 +1173,7 @@ fn worker_cannot_repeat_questions_without_bound() {
 #[test]
 fn worker_rejects_mixed_sessions_duplicate_results_and_unbounded_output() {
     let p = Project::new();
+    p.read_only_checks();
     for title in ["MIXED", "DUPLICATE", "OVERFLOW", "VERBOSE"] {
         p.json(&["task", "--to", "sam", title]);
     }
@@ -1094,6 +1194,7 @@ fn worker_rejects_mixed_sessions_duplicate_results_and_unbounded_output() {
 #[test]
 fn model_text_is_content_and_never_creates_effects() {
     let p = Project::new();
+    p.read_only_checks();
     let cases = [
         ("MISSING", "invalid_result"),
         ("NOT_JSON BAD_EXIT", "worker_exit"),
@@ -1130,8 +1231,42 @@ fn model_text_is_content_and_never_creates_effects() {
 }
 
 #[test]
+fn long_steps_use_the_actual_launch_limit() {
+    let p = Project::new();
+    fs::write(
+        p.0.path().join("noxlet.yaml"),
+        "team: {writer: {instructions: Edit., tools: project, timeout_seconds: 900}}",
+    )
+    .unwrap();
+    let fixture = p.0.path().join("long");
+    fs::write(
+        &fixture,
+        include_str!("fixtures/worker.sh")
+            .replace("\"end\":123", "\"end\":310123")
+            .replace("\"timestamp\":129", "\"timestamp\":310129"),
+    )
+    .unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+    p.json(&["task", "METERED"]);
+    assert!(
+        p.command(&["start", "--trace"])
+            .env("NOXLET_OPENCODE", fixture)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    p.until(&["status"], |s| s["tasks"]["done"] == 1);
+    let attempt = &p.json(&["report", "--steps"])["attempts"][0];
+    assert_eq!(attempt["steps"][0]["elapsed_ms"], 310029);
+    assert_eq!(attempt["steps"][0]["tools"][0]["elapsed_ms"], 310013);
+    assert_eq!(attempt["timeout_seconds"], 900);
+}
+
+#[test]
 fn traced_report_separates_steps_prompts_commands_and_missing_measurements() {
     let p = Project::new();
+    p.read_only_checks();
     p.json(&["task", "METERED_PARTIAL MULTITOOL confidential Я"]);
     p.json(&["task", "BROKEN"]);
     p.json(&["start", "--trace"]);
@@ -1367,6 +1502,7 @@ fn simultaneous_foreground_and_background_start_have_one_winner() {
 #[test]
 fn provider_delay_survives_restart_and_resume_then_reopens() {
     let p = Project::new();
+    p.read_only_checks();
     p.json(&["task", "--to", "sam", "COOLDOWN"]);
     p.json(&["task", "--to", "sam", "SECOND"]);
     p.json(&["start"]);

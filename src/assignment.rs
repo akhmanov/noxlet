@@ -36,9 +36,15 @@ impl Workspace {
             while !existing.try_exists()? {
                 existing = existing.parent().ok_or_else(invalid)?;
             }
-            let target = existing
-                .canonicalize()?
-                .join(protected.strip_prefix(existing).unwrap());
+            let suffix = protected.strip_prefix(existing).unwrap();
+            // An unresolved '..' can cross a symlink after mkdir creates the prefix.
+            if suffix
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(invalid());
+            }
+            let target = existing.canonicalize()?.join(suffix);
             if path.starts_with(&target) || target.starts_with(&path) {
                 return Err(invalid());
             }
