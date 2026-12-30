@@ -43,7 +43,7 @@ Check progress against the expected result and the decision's source and rationa
 
 ### Timed-out work
 
-Use `status --watch` to follow the current objective, holds, waits, charges and decisions. For a development build check `--version --verbose`. A task-addressed delivery in a series consumes its allowance; unrelated thread deliveries can start independent work. Check `outside_series` and avoid extra submissions during a bounded trial.
+Use `status --watch` to follow the current objective, holds, waits, charges and decisions. Check the binary and schema with `--version --verbose`. A task-addressed delivery in a series consumes its allowance; unrelated thread deliveries can start independent work. Check `outside_series` and avoid extra submissions during a bounded trial.
 
 After a project writer fails, `workspace_holds` blocks further project launches there, including deliveries. Stop and inspect all effects. `task inspect t2 --generation 1 --reason "Verified partial output"` releases only that workspace hold. It neither settles the cycle nor retries the job. Inspect the remaining queue before restarting. Use `task reconcile` for lost ownership.
 

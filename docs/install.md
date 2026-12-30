@@ -1,22 +1,22 @@
 # Install a Noxlet binary locally
 
-## Development queue upgrade
+## Upgrading from 0.2.0
 
-The development CLI uses schema 20 so older supervisors cannot silently ignore working directories or attempt limits. **These steps apply only when moving from schema 19 (v0.2.0) to this development build.**
+Noxlet 0.3.0 uses schema 20 so older supervisors cannot silently ignore working directories or attempt limits. **Only stopped schema 19 queues (0.2.0) can be upgraded in place.** Repeat the steps for each project and home.
 
 1. Stop supervision using the previous executable. Resolve uncertain ownership first. Keep the old binary and configuration and back up the entire stopped state securely, including any saved connections. Do not mix versions on a queue.
 2. From the original company root with the correct `NOXLET_HOME`, run the new binary's `noxlet init --upgrade`. It verifies the stopped queue and changes its version without rewriting assignments. No worker starts. Previously queued tasks keep their original project directory and five-minute default.
-3. Check `noxlet status`, `noxlet task list` and `noxlet decision` before starting. Use `noxlet team show MEMBER` to inspect time limits for new assignments.
+3. Check `noxlet status`, `noxlet task list` and `noxlet decision` before starting. Previously failed project work may now hold its workspace. Read `noxlet guide` and verify effects before releasing a hold. Compare `noxlet task show ID --verbose` with `noxlet team show MEMBER` to inspect pinned and current time limits.
 
 To roll back, stop the new supervisor and restore the old state backup, configuration and binary together. Do not edit SQLite's version manually. For an independent trial, select a fresh home instead of upgrading.
 
 ## Upgrading from 0.1.0
 
-**Stop each project's supervisor with the old executable before upgrading.** Keep that binary, its configuration and a backup of the stopped state. Noxlet 0.2.0 uses SQLite schema 19 and refuses 0.1.0 queues (schema 16). There is no automatic conversion or reset.
+**Stop each project's supervisor with the old executable before upgrading.** Keep that binary, its configuration and a backup of the stopped state. Noxlet 0.3.0 refuses 0.1.0 queues (schema 16). There is no automatic conversion or reset.
 
-1. Select a fresh home, for example `export NOXLET_HOME="$HOME/.noxlet-0.2"`, and use it consistently in each shell.
-2. If you used the 0.1.0 starter, remove `permissions: {delegate: [editor], communicate: [editor]}` from `team.author` in `noxlet.yaml`. This keeps both members text-only. `init` preserves existing YAML. Text-only workers cannot hold outbound permissions in 0.2.0.
-3. If you need delegation, choose a trusted coordinator with `tools: project` and update its instructions to use the [member CLI](https://github.com/akhmanov/noxlet/blob/v0.2.0/docs/cli.md#member-delegation). JSON in model output is now ordinary text. Project tools run as your local user.
+1. Select a fresh home, for example `export NOXLET_HOME="$HOME/.noxlet-0.3"`, and use it consistently in each shell.
+2. If you used the 0.1.0 starter, remove `permissions: {delegate: [editor], communicate: [editor]}` from `team.author` in `noxlet.yaml`. This keeps both members text-only. `init` preserves existing YAML. Text-only workers cannot hold outbound permissions.
+3. If you need delegation, choose a trusted coordinator with `tools: project` and update its instructions to use the member CLI. See `noxlet guide`. JSON in model output is ordinary text. Project tools run as your local user.
 4. Run `noxlet config validate` and `noxlet doctor`, then review trust and provider setup again.
 
 To roll back, stop the new supervisor and restore the old executable, configuration and `NOXLET_HOME` together.
@@ -53,7 +53,7 @@ Check `uname -sm`. Use a trusted source for the archive and its `.sha256` file. 
 In a new directory containing the archive and matching checksum, set `archive` to its actual filename. Run the following in a shell, replacing the example name as needed. Stop if any command fails.
 
 ```sh
-archive=noxlet-0.2.0-aarch64-apple-darwin.tar.gz
+archive=noxlet-0.3.0-aarch64-apple-darwin.tar.gz
 if command -v sha256sum >/dev/null; then
   sha256sum -c "$archive.sha256"
 else
@@ -63,7 +63,7 @@ tar -xzf "$archive" &&
 "./${archive%.tar.gz}/noxlet" --version
 ```
 
-Check that the version matches the filename. For an upgrade, follow the [state and rollback instructions](#upgrading-from-010) before replacing the old executable.
+Check that the version matches the filename. Before replacing the old executable, follow the backup and rollback instructions for [0.2.0](#upgrading-from-020) or [0.1.0](#upgrading-from-010).
 
 ```sh
 mkdir -p "$HOME/.local/bin" &&

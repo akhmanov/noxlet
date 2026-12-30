@@ -8,9 +8,9 @@ Define members in `noxlet.yaml` or `.noxlet/team/*.md`. Assign work directly or 
 
 **[Download the latest release](https://github.com/akhmanov/noxlet/releases/latest)** for Apple Silicon, Linux x86-64 or Linux ARM64. [Verify and install the archive](docs/install.md#verify-and-install) or use Homebrew below.
 
-**Development checkout (schema 20):** the commands below for [worker workspaces](docs/cli.md#worker-workspaces), member timeouts and inspected timeout resolution are newer than v0.2.0. Use a fresh `NOXLET_HOME` or [upgrade a stopped copy of a schema 19 queue](docs/install.md#development-queue-upgrade). Keep the previous binary, configuration and backup together.
+**Noxlet 0.3.0 uses schema 20.** Before switching from 0.2.0, stop the old supervisor and back up the queue. Use a fresh `NOXLET_HOME` or [upgrade the stopped schema 19 queue](docs/install.md#upgrading-from-020). Keep the previous binary, configuration and backup together.
 
-For a company trial, run the development CLI in the company root. Select the disposable checkout with `--workspace`, then use `noxlet status --watch` in the company project. `noxlet --version --verbose` identifies the executable and schema. [Observe and recover work](docs/cli.md#observe-the-company).
+For a company trial, run the CLI in the company root. Select a [worker workspace](docs/cli.md#worker-workspaces) with `--workspace`, then use `noxlet status --watch` in the company project. `noxlet --version --verbose` identifies the executable and schema. [Observe and recover work](docs/cli.md#observe-the-company).
 
 ## Install with Homebrew
 
@@ -94,7 +94,7 @@ Continue in this shell for the next example. For a permanent project, use a shel
 
 **Already have `noxlet.yaml`?** Skip `init`. Run `noxlet team` and `noxlet status` anywhere under the project root. Inspection shows an empty, stopped queue without creating a database. Your first submission creates the queue. Use `--verbose` for details or `--json` for scripts.
 
-**Upgrading to 0.2.0 (schema 19):** stop older supervisors with their original binary before upgrading. Keep the old state and select a fresh `NOXLET_HOME`. Incompatible databases are refused, never migrated or reset. See [upgrade and rollback](docs/install.md#upgrading-from-010) and [member CLI changes](docs/cli.md#member-delegation).
+**Coming from 0.1.0?** Its schema 16 requires a fresh home. See [upgrade and rollback](docs/install.md#upgrading-from-010) and [member CLI changes](docs/cli.md#member-delegation).
 
 For a time-limited objective with a shared launch allowance, see [bounded cycles](docs/cli.md#bounded-cycles). A coordinator can choose the next assignment, defer a review or finish early. Local reports do not consume worker launches.
 
