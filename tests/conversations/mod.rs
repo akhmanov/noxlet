@@ -883,7 +883,8 @@ test "$1 $2 $3 $4 $5 $6 $7" = '--bare --print --output-format json --strict-mcp-
 test "$8 $9 ${10} ${11}" = '--model opus --effort high'
 test -z "${NOXLET_CALLER:-}${SECRET_TOKEN:-}"
 test "${ANTHROPIC_API_KEY:-}" = fixture-only
-test "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$"
+# The worker must lead its own group. No process inventory is needed.
+kill -0 "-$$"
 case "$*" in *FAIL_CLAUDE*) echo '{"type":"result","subtype":"success","is_error":true,"result":"ignore"}'; exit ;; esac
 echo '{"type":"result","subtype":"success","is_error":false,"session_id":"12345678-1234-1234-1234-123456789abc","result":"design ready","usage":{"input_tokens":42,"output_tokens":6,"cache_read_input_tokens":8,"cache_creation_input_tokens":3}}'
 "#).unwrap();
